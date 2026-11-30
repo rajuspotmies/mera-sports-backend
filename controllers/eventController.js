@@ -8,6 +8,7 @@ import { isCategoryDeadlinePassed } from "../utils/registrationWindow.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { isActiveRegistrationStatus, tallyRegistrationEntries } from "../utils/registrationRules.js";
 import { loadCommunities, normalizeCommunityIds, normalizeInstituteNames, normalizeRestrictionMessage, resolveCommunityNames, validateCommunityIds } from "../utils/communityRestriction.js";
+import { MULTI_SPORT_VALUE, baseCategoryId, categoriesError, changeError, isMultiSport, normalizeSports } from "../utils/sportScope.js";
 
 /**
  * Invalidate all event-related caches. Call after any event write so public
@@ -403,7 +404,16 @@ export const createEvent = async (req, res) => {
             payment_gateway: paymentGatewayInput,
             ...rest
         } = req.body;
-        if (!name || !sport || !start_date) return res.status(400).json({ message: "Missing required fields" });
+        // An event with several sports sends a `sports` list instead of one sport.
+        const wantsSeveralSports = Array.isArray(req.body.sports) && req.body.sports.length > 0;
+        if (!name || (!sport && !wantsSeveralSports) || !start_date) return res.status(400).json({ message: "Missing required fields" });
+        let severalSports = null;
+        if (wantsSeveralSports) {
+            const { sports, error: sportsError } = normalizeSports(req.body.sports);
+            const problem = sportsError || categoriesError(sports, req.body.categories);
+            if (problem) return res.status(400).json({ message: problem, code: "MULTI_SPORT_INVALID" });
+            severalSports = { sport: MULTI_SPORT_VALUE, event_format_type: "", sports };
+        }
 
         const payment_gateway = paymentGatewayInput ?? "manual";
         if (!PAYMENT_GATEWAYS.includes(payment_gateway)) {
@@ -461,7 +471,9 @@ export const createEvent = async (req, res) => {
             assigned_to: primaryAssignedAdminId,
             assigned_by: primaryAssignedAdminId ? created_by : null,
             // upi_id rides in here: payment settings are open at creation.
-            ...pickedFields
+            ...pickedFields,
+            // Only for several sports: a single-sport event never names the `sports` column.
+            ...(severalSports || {})
         }).select().single();
 
         if (error) throw error;
@@ -610,6 +622,78 @@ export const getCategoryRegistrationCounts = async (req, res) => {
 };
 
 // PUT /api/events/:id
+/**
+ * Ids of the categories that hold anything that points at them: registrations,
+ * draws, matches or league / heat data. Round keys ("<id>_R2") count for their
+ * category.
+ */
+const loadBusyCategoryIds = async (eventId) => {
+    const [registrations, brackets, matches, leagues] = await Promise.all([
+        countRegistrationsByCategory(eventId),
+        supabaseAdmin.from("event_brackets").select("category, category_id, bracket_data").eq("event_id", eventId),
+        supabaseAdmin.from("matches").select("category_id").eq("event_id", String(eventId)),
+        supabaseAdmin.from("leagues").select("category_id").eq("event_id", eventId),
+    ]);
+    const busy = new Set(Object.keys(registrations));
+    for (const result of [brackets, matches, leagues]) {
+        if (result.error) throw result.error;
+        for (const row of result.data || []) {
+            for (const key of [row.category_id, row.category, row.bracket_data?.sourceCategoryId]) {
+                if (key) busy.add(baseCategoryId(key));
+            }
+        }
+    }
+    return busy;
+};
+
+/**
+ * The extra rules for saving an event that has several sports (utils/sportScope).
+ * Adjusts `updates` in place. Returns { status, message, code } to refuse the
+ * save, else null. A single-sport event is left exactly as it was.
+ */
+const applyMultiSportRules = async (eventId, body, updates) => {
+    const has = (key) => Object.prototype.hasOwnProperty.call(updates, key);
+    const sendsSports = Array.isArray(body?.sports) && body.sports.length > 0;
+    if (!sendsSports && !["categories", "sport", "event_format_type"].some(has)) return null;
+
+    // "*" so this works on a database that does not have the `sports` column yet.
+    const { data: current, error } = await supabaseAdmin.from("events").select("*").eq("id", eventId).maybeSingle();
+    if (error) throw error;
+    if (!isMultiSport(current)) {
+        return sendsSports
+            ? { status: 400, message: "A single-sport event cannot be changed to several sports", code: "MULTI_SPORT_INVALID" }
+            : null;
+    }
+
+    let nextSports = current.sports;
+    if (sendsSports) {
+        const normalized = normalizeSports(body.sports);
+        if (normalized.error) return { status: 400, message: normalized.error, code: "MULTI_SPORT_INVALID" };
+        nextSports = normalized.sports;
+    }
+    // The event-level sport and format are fixed; each sport carries its own.
+    delete updates.sport;
+    delete updates.event_format_type;
+
+    if (!sendsSports && !has("categories")) return null;
+    const nextCategories = has("categories") ? updates.categories : current.categories;
+    // Also refuses an old admin page that saves categories without their sport.
+    const problem = categoriesError(nextSports, nextCategories);
+    if (problem) return { status: 400, message: problem, code: "MULTI_SPORT_INVALID" };
+
+    const refusal = changeError({
+        currentSports: current.sports,
+        nextSports,
+        currentCategories: current.categories,
+        nextCategories,
+        busyCategoryIds: await loadBusyCategoryIds(eventId),
+    });
+    if (refusal) return { status: 409, message: refusal, code: "SPORT_HAS_DATA" };
+
+    if (sendsSports) updates.sports = nextSports;
+    return null;
+};
+
 export const updateEvent = async (req, res) => {
     try {
         const { id } = req.params;
@@ -630,6 +714,12 @@ export const updateEvent = async (req, res) => {
         if (updates.hasOwnProperty('age_by_event_year')) {
             updates.age_by_event_year = updates.age_by_event_year === true;
         }
+        const sportsRefusal = await applyMultiSportRules(id, req.body, updates);
+        if (sportsRefusal) {
+            const { status, ...body } = sportsRefusal;
+            return res.status(status).json({ success: false, ...body });
+        }
+
         const touchesCommunity = ['community_restrictions_enabled', 'allowed_community_ids', 'allowed_community_names', 'allowed_institute_names'].some((k) => updates.hasOwnProperty(k));
         let currentCommunity = null;
         if (touchesCommunity && !(updates.hasOwnProperty('community_restrictions_enabled') && updates.hasOwnProperty('allowed_community_ids'))) {

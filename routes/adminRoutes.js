@@ -55,6 +55,7 @@ import {
 } from "../controllers/settingsController.js";
 import { fromBody, fromQuery, fromRow, requireEventAccess } from "../middleware/eventAccess.js";
 import { requirePermission, requireSuperAdmin, verifyAdmin } from "../middleware/rbacMiddleware.js";
+import { categoryScope } from "../middleware/sportCategoryScope.js";
 
 const router = express.Router();
 
@@ -136,7 +137,10 @@ router.delete("/news/:id", verifyAdmin, newsEventFromRow, deleteEventNews);
 
 /* ================= BRACKETS MANAGEMENT ================= */
 router.get("/brackets", verifyAdmin, bracketEventFromQuery, getBrackets);
-router.post("/brackets", verifyAdmin, bracketEventFromBody, saveBracket);
+router.post("/brackets", verifyAdmin, bracketEventFromBody, categoryScope({
+    eventId: (req) => req.body?.eventId || req.body?.event_id,
+    categoryId: (req) => req.body?.category,
+}), saveBracket);
 router.delete("/brackets/:id", verifyAdmin, bracketEventFromRow, deleteBracket);
 
 /* ================= PERMISSIONS MANAGEMENT ================= */

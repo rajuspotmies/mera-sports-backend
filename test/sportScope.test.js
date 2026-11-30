@@ -1,7 +1,10 @@
-// Rules for events with several sports. Run with: npm test
+// Rules for multi-sport events. Run with: npm test
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { baseCategoryId, categoriesError, changeError, isMultiSport, normalizeSports } from "../utils/sportScope.js";
+import {
+    baseCategoryId, bracketBelongsTo, categoriesError, changeError, isMultiSport, normalizeSports,
+    requestCategory, withIdAsLabel,
+} from "../utils/sportScope.js";
 
 const SPORTS = [
     { key: "bad", sport: "Badminton", format: "racket" },
@@ -73,4 +76,33 @@ test("round keys belong to their category", () => {
     assert.equal(baseCategoryId("1785400000042_R2"), "1785400000042");
     assert.equal(baseCategoryId("1785400000042_HR3"), "1785400000042");
     assert.equal(baseCategoryId("1785400000042"), "1785400000042");
+});
+
+test("a competition request names its category by id", () => {
+    const categories = [cat("11", "bad"), cat("22", "tt")];
+    const ask = (id, body = {}, required = true) => requestCategory(categories, id, [body, undefined], { required });
+    assert.deepEqual(ask("11"), { id: "11" });
+    assert.deepEqual(ask("22_R2"), { id: "22_R2" });
+    assert.deepEqual(ask("22_HR3"), { id: "22_HR3" });
+    // a name, another event's id, or nothing at all is refused
+    assert.ok(ask("U-15 - Male - Singles").error);
+    assert.ok(ask("99").error);
+    assert.ok(ask(undefined).error);
+    assert.ok(ask(undefined, { categoryName: "U-15" }, false).error);
+    assert.deepEqual(ask(undefined, {}, false), { id: null });
+});
+
+test("every category name in a request becomes the id", () => {
+    const body = { categoryLabel: "U-15", categoryName: "U-15", published: true };
+    assert.deepEqual(withIdAsLabel(body, "11"), { categoryLabel: "11", categoryName: "11", published: true });
+    assert.equal(body.categoryLabel, "U-15");
+    assert.deepEqual(withIdAsLabel(undefined, "11"), {});
+});
+
+test("a draw belongs to one category and its rounds", () => {
+    assert.equal(bracketBelongsTo({ category: "11" }, "11"), true);
+    assert.equal(bracketBelongsTo({ category: "11_R2" }, "11"), true);
+    assert.equal(bracketBelongsTo({ category: "U-15", category_id: "11" }, "11_R2"), true);
+    assert.equal(bracketBelongsTo({ category: "22" }, "11"), false);
+    assert.equal(bracketBelongsTo({ category: "U-15" }, "11"), false);
 });

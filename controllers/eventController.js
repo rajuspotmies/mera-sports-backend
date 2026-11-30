@@ -404,7 +404,7 @@ export const createEvent = async (req, res) => {
             payment_gateway: paymentGatewayInput,
             ...rest
         } = req.body;
-        // An event with several sports sends a `sports` list instead of one sport.
+        // A multi-sport event sends a `sports` list instead of one sport.
         const wantsSeveralSports = Array.isArray(req.body.sports) && req.body.sports.length > 0;
         if (!name || (!sport && !wantsSeveralSports) || !start_date) return res.status(400).json({ message: "Missing required fields" });
         let severalSports = null;
@@ -473,7 +473,7 @@ export const createEvent = async (req, res) => {
             assigned_by: primaryAssignedAdminId ? created_by : null,
             // upi_id rides in here: payment settings are open at creation.
             ...pickedFields,
-            // Only for several sports: a single-sport event never names the `sports` column.
+            // Only for multi-sport: a single-sport event never names the `sports` column.
             ...(severalSports || {})
         }).select().single();
 
@@ -648,7 +648,7 @@ const loadBusyCategoryIds = async (eventId) => {
 };
 
 /**
- * The extra rules for saving an event that has several sports (utils/sportScope).
+ * The extra rules for saving a multi-sport event (utils/sportScope).
  * Adjusts `updates` in place. Returns { status, message, code } to refuse the
  * save, else null. A single-sport event is left exactly as it was.
  */
@@ -662,7 +662,7 @@ const applyMultiSportRules = async (eventId, body, updates) => {
     if (error) throw error;
     if (!isMultiSport(current)) {
         return sendsSports
-            ? { status: 400, message: "A single-sport event cannot be changed to several sports", code: "MULTI_SPORT_INVALID" }
+            ? { status: 400, message: "A single-sport event cannot be changed to multi-sport", code: "MULTI_SPORT_INVALID" }
             : null;
     }
 

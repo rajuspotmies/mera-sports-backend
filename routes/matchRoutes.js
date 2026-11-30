@@ -13,6 +13,7 @@ import {
     updateRoundSelectedSets
 } from "../controllers/matchController.js";
 import { fromBody, fromParam, fromRow, requireEventAccess } from "../middleware/eventAccess.js";
+import { categoryScope, newMatchesScope } from "../middleware/sportCategoryScope.js";
 import { verifyAdmin } from "../middleware/rbacMiddleware.js";
 
 const router = express.Router();
@@ -36,37 +37,46 @@ const byBulkMatches = requireEventAccess((req) =>
     Array.isArray(req.body?.matches) ? req.body.matches.map((m) => m?.event_id) : null
 );
 
+// Multi-sport events: a category is addressed by its id only.
+const categoryGuard = categoryScope();
+const fromBodyId = (req) => req.body?.categoryId;
+const fromQueryId = (req) => req.query?.categoryId;
+const finalizeGuard = categoryScope({ categoryId: fromBodyId });
+const roundSetsGuard = categoryScope({ categoryId: fromBodyId, eventId: (req) => req.body?.eventId || req.body?.event_id });
+const removalGuard = categoryScope({ categoryId: fromQueryId });
+const listGuard = categoryScope({ categoryId: fromQueryId, required: false });
+
 // Generate matches from existing bracket (Idempotent)
 // POST /api/admin/matches/generate/:eventId/:categoryId
-router.post("/generate/:eventId/:categoryId", byEventParam, generateMatchesFromBracket);
+router.post("/generate/:eventId/:categoryId", byEventParam, categoryGuard, generateMatchesFromBracket);
 
 // Generate league (round-robin) matches from league blueprint (Idempotent)
 // POST /api/admin/matches/generate-league/:eventId/:categoryId
-router.post("/generate-league/:eventId/:categoryId", byEventParam, generateLeagueMatches);
+router.post("/generate-league/:eventId/:categoryId", byEventParam, categoryGuard, generateLeagueMatches);
 
 // Create manual match
 // POST /api/admin/matches
-router.post("/", byBodyEvent, createMatch);
+router.post("/", byBodyEvent, newMatchesScope, createMatch);
 
 // Create matches in bulk
 // POST /api/admin/matches/bulk
-router.post("/bulk", byBulkMatches, createMatchesBulk);
+router.post("/bulk", byBulkMatches, newMatchesScope, createMatchesBulk);
 
 // Finalize all matches in a round (calculate winners and set COMPLETED)
 // POST /api/admin/matches/:eventId/finalize
-router.post("/:eventId/finalize", byEventParam, finalizeRoundMatches);
+router.post("/:eventId/finalize", byEventParam, finalizeGuard, finalizeRoundMatches);
 
 // Update selected sets (Best of N) for a bracket round
 // POST /api/admin/matches/round-sets
-router.post("/round-sets/update", byBodyEvent, updateRoundSelectedSets);
+router.post("/round-sets/update", byBodyEvent, roundSetsGuard, updateRoundSelectedSets);
 
 // Clear ONLY scores for a category (MUST come before full delete route)
 // DELETE /api/admin/matches/category/:eventId/scores?categoryId=xxx&categoryName=xxx&roundName=...
-router.delete("/category/:eventId/scores", byEventParam, clearCategoryScores);
+router.delete("/category/:eventId/scores", byEventParam, removalGuard, clearCategoryScores);
 
 // Delete all matches for a category (MUST come before parameterized routes)
 // DELETE /api/admin/matches/category/:eventId?categoryId=xxx&categoryName=xxx&roundName=...
-router.delete("/category/:eventId", byEventParam, deleteCategoryMatches);
+router.delete("/category/:eventId", byEventParam, removalGuard, deleteCategoryMatches);
 
 // Update score and status
 // PUT /api/admin/matches/:matchId/score
@@ -78,6 +88,6 @@ router.delete("/:matchId", byMatchRow, deleteMatch);
 
 // Get matches for event (with optional categoryId query)
 // GET /api/admin/matches/:eventId
-router.get("/:eventId", byEventParam, getMatches);
+router.get("/:eventId", byEventParam, listGuard, getMatches);
 
 export default router;

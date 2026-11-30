@@ -1061,11 +1061,14 @@ export const createMatch = async (req, res) => {
                 bracket_id = bracketData.id;
             } else {
                 // Try to find any bracket for this event to use as reference
-                const { data: anyBrackets, error: anyBracketError } = await supabaseAdmin
-                    .from('event_brackets')
-                    .select('id')
-                    .eq('event_id', event_id)
-                    .limit(1);
+                // Never in a multi-sport event: it could be another sport's draw.
+                const { data: anyBrackets, error: anyBracketError } = req.idOnlyEvents?.has(String(event_id))
+                    ? { data: [], error: null }
+                    : await supabaseAdmin
+                        .from('event_brackets')
+                        .select('id')
+                        .eq('event_id', event_id)
+                        .limit(1);
 
                 if (!anyBracketError && anyBrackets && anyBrackets.length > 0) {
                     bracket_id = anyBrackets[0].id;
@@ -1209,11 +1212,14 @@ export const createMatchesBulk = async (req, res) => {
 
             if (bracketData?.id) return bracketData.id;
 
-            const { data: anyBrackets } = await supabaseAdmin
-                .from('event_brackets')
-                .select('id')
-                .eq('event_id', event_id)
-                .limit(1);
+            // Never in a multi-sport event: it could be another sport's draw.
+            const { data: anyBrackets } = req.idOnlyEvents?.has(String(event_id))
+                ? { data: [] }
+                : await supabaseAdmin
+                    .from('event_brackets')
+                    .select('id')
+                    .eq('event_id', event_id)
+                    .limit(1);
 
             if (anyBrackets && anyBrackets.length > 0) {
                 return anyBrackets[0].id;

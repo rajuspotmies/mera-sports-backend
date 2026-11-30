@@ -1,5 +1,5 @@
 /**
- * Events with several sports.
+ * Multi-sport events.
  *
  * An event row either has no `sports` list (a single-sport event, which every
  * rule outside this file keeps treating as before) or a list of
@@ -10,7 +10,7 @@
  * Every function here is pure, so the rules can be tested without a database.
  */
 
-/** `events.sport` of an event with several sports (the column cannot be empty). */
+/** `events.sport` of a multi-sport event (the column cannot be empty). */
 export const MULTI_SPORT_VALUE = "multi-sport";
 
 /** Same values as `events.event_format_type`; "" is knockout. */
@@ -133,3 +133,50 @@ export const changeError = ({ currentSports, nextSports, currentCategories, next
 
 /** The category id a stored draw, league or match key belongs to ("<id>_R2" -> "<id>"). */
 export const baseCategoryId = (key) => text(key).replace(/_(?:HR|R)\d+$/i, "");
+
+/** Request fields that name a category by its text. */
+const LABEL_FIELDS = ["categoryLabel", "categoryName", "category_name", "category"];
+
+/** True when `key` is a category of the event, or a round of one. */
+export const isEventCategoryKey = (categories, key) => {
+    const base = baseCategoryId(key);
+    return Boolean(base) && (categories || []).some((c) => text(c?.id) === base);
+};
+
+/**
+ * A competition request of a multi-sport event names its category by id only.
+ * Two sports may share a category name, so a name is never used to find data.
+ *
+ * @param {object[]} categories the event's categories
+ * @param {unknown} categoryId the id the request carries, if any
+ * @param {object[]} sources request objects (body, query) that may name a category
+ * @param {{ required: boolean }} options whether the request must name a category
+ * @returns {{ id: string|null } | { error: string }}
+ */
+export const requestCategory = (categories, categoryId, sources, { required }) => {
+    const id = text(categoryId);
+    if (!id) {
+        const named = sources.some((source) => LABEL_FIELDS.some((field) => text(source?.[field])));
+        return required || named ? { error: "Choose the category by its id" } : { id: null };
+    }
+    return isEventCategoryKey(categories, id) ? { id } : { error: "This category is not part of the event" };
+};
+
+/**
+ * A copy of `source` in which every category name is replaced by the id. The
+ * controllers fall back to the name when an id owns no data; with the two equal,
+ * that fallback can only ever find this category's own rows.
+ */
+export const withIdAsLabel = (source, id) => {
+    const copy = { ...(source || {}) };
+    for (const field of LABEL_FIELDS) {
+        if (copy[field] !== undefined) copy[field] = id;
+    }
+    return copy;
+};
+
+/** True when a draw row belongs to the category (or one of its rounds). */
+export const bracketBelongsTo = (row, categoryId) => {
+    const base = baseCategoryId(categoryId);
+    return [row?.category_id, row?.category].some((key) => Boolean(key) && baseCategoryId(key) === base);
+};

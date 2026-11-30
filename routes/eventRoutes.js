@@ -12,6 +12,7 @@ import {
     updateEvent
 } from "../controllers/eventController.js";
 import { getPublicMatches } from "../controllers/matchController.js";
+import { categoryScope } from "../middleware/sportCategoryScope.js";
 import { fromParam, requireEventAccess } from "../middleware/eventAccess.js";
 import { verifyAdmin } from "../middleware/rbacMiddleware.js";
 
@@ -25,7 +26,7 @@ router.get('/list', cacheRoute('events-list', 20), listEvents);
 router.get('/:id', getEventDetails);
 router.get('/:id/category-registrations', verifyAdmin, eventAccess, getCategoryRegistrationCounts);
 router.get('/:id/brackets',cacheRoute('brackets', 60), getEventBrackets);
-router.get('/:id/matches', getPublicMatches); // Public scoreboard endpoint
+router.get('/:id/matches', categoryScope({ categoryId: (req) => req.query?.categoryId, required: false, publicIdentifier: true }), getPublicMatches); // Public scoreboard endpoint
 router.get('/:id/sponsors', cacheRoute('sponsors', 60), getEventSponsors);
 router.patch('/:id/categories/:categoryId/registration', verifyAdmin, eventAccess, setCategoryRegistrationStatus);
 router.put('/:id', verifyAdmin, eventAccess, updateEvent);

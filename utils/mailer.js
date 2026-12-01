@@ -24,7 +24,7 @@ export const sendRegistrationEmail = async (toEmail, details) => {
     const categoriesText = Array.isArray(category)
         ? category.map(c => {
             if (typeof c === 'object') {
-                return `${c.name}${c.gender ? ` (${c.gender})` : ''}${c.matchType ? ` - ${c.matchType}` : ''}`;
+                return `${c.sportName ? `${c.sportName}: ` : ''}${c.name}${c.gender ? ` (${c.gender})` : ''}${c.matchType ? ` - ${c.matchType}` : ''}`;
             }
             return c;
         }).join(', ')

@@ -7,6 +7,7 @@ import { dashboardCacheKey, DASHBOARD_CACHE_TTL, invalidateDashboardCache } from
 import { calculateAge, resolveAge, withResolvedAge } from "../utils/age.js";
 import { getPublicEventId } from "../utils/eventResolver.js";
 import { isTeamMatchType } from "../utils/registrationRules.js";
+import { withEnteredSports } from "../utils/sportScope.js";
 import { getNextPlayerId } from "../utils/playerIdHelper.js";
 import { INDIAN_MOBILE_MESSAGE, cleanMobileDigits, normalizeIndianMobile } from "../utils/phone.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
@@ -56,7 +57,7 @@ const buildFamilyView = async (userId) => {
     if (memberRegsError) throw memberRegsError;
 
     const usersById = new Map(others.map(u => [u.id, u]));
-    const familyRegistrations = (memberRegs || []).map(reg => {
+    const familyRegistrations = (memberRegs || []).map(withEnteredSports).map(reg => {
         const member = usersById.get(reg.player_id);
         return {
             ...reg,
@@ -166,7 +167,7 @@ export const getPlayerDashboard = async (req, res) => {
         }
 
         // Merge Details (pure in-memory now — no awaits inside the loop)
-        const detailedRegistrations = (registrations || []).map((reg) => {
+        const detailedRegistrations = (registrations || []).map(withEnteredSports).map((reg) => {
             const txn = (transactions || []).find(t => (reg.transaction_id && t.id === reg.transaction_id) || (t.event_id === reg.event_id));
             let teamDetails = null;
             let isTeamMember = false;

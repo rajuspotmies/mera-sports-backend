@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test test/*.test.js",
     "dev": "node scripts/dev.mjs",
     "dev:server": "nodemon server.js",
     "seed:settings": "node scripts/seed_settings.js",
@@ -22,7 +23,9 @@
     "migrate:passwords": "node scripts/migrate_passwords_bcrypt.js",
     "docs:check": "node scripts/check_openapi_coverage.mjs",
     "db:local": "node scripts/start-local-postgrest.mjs",
-    "db:migrate": "node scripts/migrate.mjs",
+    "db:migrate": "node db/migrate.mjs",
+    "db:migrate:status": "node db/migrate.mjs --status",
+    "db:migrate:deploy": "node db/migrate.mjs",
     "migrate:family": "node scripts/run_family_migration.mjs"
   },
   "dependencies": {

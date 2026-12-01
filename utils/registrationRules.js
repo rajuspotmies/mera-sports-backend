@@ -474,7 +474,7 @@ const memberDisplay = (member, user) => {
  * Loaded once per validation and read by both the per-category duplicate check
  * and the event-wide one-category rule.
  */
-const loadActiveEventEntries = async (event) => {
+export const loadActiveEventEntries = async (event) => {
     const { data: regs, error } = await supabaseAdmin
         .from("event_registrations")
         .select("id, player_id, team_id, categories, status")
@@ -524,7 +524,7 @@ const loadActiveEventEntries = async (event) => {
  * Who already holds a place in each requested category of this event.
  * Returns Map<categoryId, Set<userId>>.
  */
-const categoryParticipants = (activeEntries, requestedCats) => {
+export const categoryParticipants = (activeEntries, requestedCats) => {
     const result = new Map();
     for (const cat of requestedCats) {
         const holders = new Set();
@@ -542,7 +542,7 @@ const categoryParticipants = (activeEntries, requestedCats) => {
 };
 
 // A player's one place is per event, or per sport in a multi-sport event.
-const holderKey = (userId, sportKey) => (sportKey ? `${userId}|${sportKey}` : String(userId));
+export const holderKey = (userId, sportKey) => (sportKey ? `${userId}|${sportKey}` : String(userId));
 
 /**
  * For events limited to one category per player: the category each player
@@ -553,7 +553,7 @@ const holderKey = (userId, sportKey) => (sportKey ? `${userId}|${sportKey}` : St
  * when that category is gone too, a team on the row is taken to have been
  * entered in it — the safe reading for a rule that only ever blocks.
  */
-const eventParticipants = (activeEntries, normalizedCategories) => {
+export const eventParticipants = (activeEntries, normalizedCategories) => {
     const result = new Map();
     for (const e of activeEntries) {
         const entryId = e.entry && typeof e.entry === "object"

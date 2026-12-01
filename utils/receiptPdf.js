@@ -24,7 +24,7 @@ const formatCategories = (category) => {
     return category
         .map((c) => {
             if (typeof c === "object" && c !== null) {
-                return `${c.name}${c.gender ? ` (${c.gender})` : ""}${c.matchType ? ` - ${c.matchType}` : ""}`;
+                return `${c.sportName ? `${c.sportName}: ` : ""}${c.name}${c.gender ? ` (${c.gender})` : ""}${c.matchType ? ` - ${c.matchType}` : ""}`;
             }
             return String(c);
         })

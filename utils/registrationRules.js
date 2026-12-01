@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { buildCategoryTarget, registrationMatchesCategory } from "./categoryMatching.js";
 import { normalizeGender } from "./playerProfileFields.js";
+import { isMultiSport, sportTitle, withSport } from "./sportScope.js";
 
 /**
  * ============================================================
@@ -114,6 +115,8 @@ const parsePositiveInt = (value) => {
 
 export const normalizeEventCategories = (event) => {
     const raw = Array.isArray(event?.categories) ? event.categories : [];
+    // Multi-sport events: each category belongs to one sport.
+    const sportNames = new Map(isMultiSport(event) ? event.sports.map((s) => [s.key, sportTitle(s.sport)]) : []);
     return raw.map((c, idx) => {
         const isObj = c && typeof c === "object";
         const name = (isObj ? (c.category || c.Category || c.name || "Unknown") : String(c)).trim();
@@ -131,6 +134,7 @@ export const normalizeEventCategories = (event) => {
             ageRules: resolveCategoryAgeRules(isObj ? c : null, name),
             minTeamSize: isObj ? parsePositiveInt(c.minTeamSize) : null,
             maxTeamSize: isObj ? parsePositiveInt(c.maxTeamSize) : null,
+            ...(isObj && c.sportKey ? { sportKey: String(c.sportKey), sportName: sportNames.get(c.sportKey) || c.sportName || "" } : {}),
         };
     });
 };
@@ -138,21 +142,25 @@ export const normalizeEventCategories = (event) => {
 // Same matching rules the player app uses when it maps selected ids to categories
 export const findEventCategory = (normalizedCategories, catId) =>
     normalizedCategories.find(
-        (c) => String(c.id) === catId || `${c.name}-${c.gender}` === catId || c.name === catId
+        // Two sports may share a category name, so there only the id counts.
+        (c) => String(c.id) === catId || (!c.sportKey && (`${c.name}-${c.gender}` === catId || c.name === catId))
     ) || null;
 
 const categoryIdOf = (rawId) => String(rawId && typeof rawId === "object" ? rawId.id : rawId);
 
 /** "U-15 (Male) Doubles" — how a category is named in error messages. */
 export const categoryLabel = (cat) =>
-    `${cat?.name || "category"}${cat?.gender ? ` (${cat.gender})` : ""}${cat?.matchType ? ` ${cat.matchType}` : ""}`;
+    withSport(cat, `${cat?.name || "category"}${cat?.gender ? ` (${cat.gender})` : ""}${cat?.matchType ? ` ${cat.matchType}` : ""}`);
 
 /** The object persisted onto event_registrations.categories. */
 const toCategoryObject = (cat, fee) =>
     // Deliberately NOT spreading `cat` — these objects are persisted, so a
     // transient flag like registrationClosed would be frozen into the row and
     // read back years later as if it described the registration.
-    ({ id: cat.id, name: cat.name, gender: cat.gender, fee, matchType: cat.matchType });
+    ({
+        id: cat.id, name: cat.name, gender: cat.gender, fee, matchType: cat.matchType,
+        ...(cat.sportKey ? { sportKey: cat.sportKey, sportName: cat.sportName } : {}),
+    });
 
 // The category's entry fee is the price of ONE entry into that category, whatever
 // an "entry" means for its match type: one player for Singles, one pair for
@@ -238,6 +246,8 @@ export const assertCategoriesOpen = (event, requestedCategoryIds) => {
  */
 export const isSingleCategoryOnly = (event) => event?.single_category_only === true;
 export const SINGLE_CATEGORY_MESSAGE = "This event allows each player to register in only one category.";
+// In a multi-sport event the limit applies inside each sport.
+export const SINGLE_CATEGORY_PER_SPORT_MESSAGE = "This event allows each player to register in only one category of each sport.";
 
 // ── Category eligibility (server-side mirror of the player app's check) ──────
 // The player app disables ineligible categories, but that is browser-side only.
@@ -531,9 +541,12 @@ const categoryParticipants = (activeEntries, requestedCats) => {
     return result;
 };
 
+// A player's one place is per event, or per sport in a multi-sport event.
+const holderKey = (userId, sportKey) => (sportKey ? `${userId}|${sportKey}` : String(userId));
+
 /**
  * For events limited to one category per player: the category each player
- * already holds in this event. Returns Map<userId, label>.
+ * already holds in this event. Returns Map<holderKey, label>.
  *
  * Same "holds a place" rule as above, applied event-wide. A legacy entry with
  * no stored match type takes it from the event's category of that id/name;
@@ -553,13 +566,18 @@ const eventParticipants = (activeEntries, normalizedCategories) => {
                 name: e.entry.name || e.entry.category || eventCat?.name,
                 gender: e.entry.gender || eventCat?.gender,
                 matchType,
+                sportName: eventCat?.sportName || e.entry.sportName,
             })
             : (eventCat ? categoryLabel(eventCat) : String(e.entry || "another category"));
 
         const holders = [];
         if (e.payerId) holders.push(e.payerId);
         if (matchType === null || isTeamMatchType(matchType)) holders.push(...e.teamUserIds);
-        for (const uid of holders) if (!result.has(uid)) result.set(uid, label);
+        const sportKey = eventCat?.sportKey || e.entry?.sportKey;
+        for (const uid of holders) {
+            const key = holderKey(uid, sportKey);
+            if (!result.has(key)) result.set(key, label);
+        }
     }
     return result;
 };
@@ -632,8 +650,12 @@ export const validateRegistrationEntries = async ({ event, userId, payingUser, e
     // One-category events: one entry per checkout. Checked before anything is
     // loaded — no point resolving teams for a request that cannot pass.
     const oneCategoryOnly = isSingleCategoryOnly(event);
-    if (oneCategoryOnly && resolved.length > 1) {
-        throw badRequest(SINGLE_CATEGORY_MESSAGE + " Please select just one category.", "SINGLE_CATEGORY_ONLY");
+    const singleMessage = isMultiSport(event) ? SINGLE_CATEGORY_PER_SPORT_MESSAGE : SINGLE_CATEGORY_MESSAGE;
+    if (oneCategoryOnly && new Set(resolved.map((r) => r.cat.sportKey || "")).size < resolved.length) {
+        throw badRequest(
+            singleMessage + (isMultiSport(event) ? " Please select just one category per sport." : " Please select just one category."),
+            "SINGLE_CATEGORY_ONLY"
+        );
     }
 
     assertCategoriesOpen(event, resolved.map((r) => r.cat.id));
@@ -742,18 +764,18 @@ export const validateRegistrationEntries = async ({ event, userId, payingUser, e
         const held = eventParticipants(activeEntries, normalized);
         for (const r of resolved) {
             const extra = { categoryId: String(r.cat.id) };
-            const payerHolds = held.get(String(userId));
+            const payerHolds = held.get(holderKey(userId, r.cat.sportKey));
             if (payerHolds) {
                 throw badRequest(
-                    `${SINGLE_CATEGORY_MESSAGE} You are already registered in "${payerHolds}".`,
+                    `${singleMessage} You are already registered in "${payerHolds}".`,
                     "SINGLE_CATEGORY_ONLY", extra
                 );
             }
             for (const { member, user } of r.roster || []) {
-                const memberHolds = held.get(String(user.id));
+                const memberHolds = held.get(holderKey(user.id, r.cat.sportKey));
                 if (memberHolds) {
                     throw badRequest(
-                        `${memberDisplay(member, user)} is already registered in "${memberHolds}". ${SINGLE_CATEGORY_MESSAGE}`,
+                        `${memberDisplay(member, user)} is already registered in "${memberHolds}". ${singleMessage}`,
                         "SINGLE_CATEGORY_ONLY", extra
                     );
                 }

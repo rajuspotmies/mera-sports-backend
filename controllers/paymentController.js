@@ -57,7 +57,8 @@ const rebuildGroupsFromNotes = async (notes, fallback = null) => {
         if (entries.length > 0) {
             const { data: event } = await supabaseAdmin
                 .from("events")
-                .select("id, categories")
+                // "*": a multi-sport event's rows also carry the sport.
+                .select("*")
                 .eq("id", notes.eventId)
                 .maybeSingle();
             if (event) {

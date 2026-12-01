@@ -8,7 +8,7 @@ import { isCategoryDeadlinePassed } from "../utils/registrationWindow.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { allCategoriesFree, isActiveRegistrationStatus, tallyRegistrationEntries } from "../utils/registrationRules.js";
 import { loadCommunities, normalizeCommunityIds, normalizeInstituteNames, normalizeRestrictionMessage, resolveCommunityNames, validateCommunityIds } from "../utils/communityRestriction.js";
-import { MULTI_SPORT_VALUE, baseCategoryId, categoriesError, changeError, isMultiSport, normalizeSports } from "../utils/sportScope.js";
+import { MULTI_SPORT_VALUE, baseCategoryId, categoriesError, changeError, isMultiSport, normalizeSports, withSportNames } from "../utils/sportScope.js";
 
 /**
  * Invalidate all event-related caches. Call after any event write so public
@@ -412,7 +412,8 @@ export const createEvent = async (req, res) => {
             const { sports, error: sportsError } = normalizeSports(req.body.sports);
             const problem = sportsError || categoriesError(sports, req.body.categories);
             if (problem) return res.status(400).json({ message: problem, code: "MULTI_SPORT_INVALID" });
-            severalSports = { sport: MULTI_SPORT_VALUE, event_format_type: "", sports };
+            // Each sport has its own format, so the event has none (the column refuses "").
+            severalSports = { sport: MULTI_SPORT_VALUE, event_format_type: null, sports, categories: withSportNames(req.body.categories, sports) };
         }
 
         const payment_gateway = paymentGatewayInput ?? "manual";
@@ -692,6 +693,7 @@ const applyMultiSportRules = async (eventId, body, updates) => {
     if (refusal) return { status: 409, message: refusal, code: "SPORT_HAS_DATA" };
 
     if (sendsSports) updates.sports = nextSports;
+    if (has("categories") || sendsSports) updates.categories = withSportNames(nextCategories, nextSports);
     return null;
 };
 
@@ -1038,6 +1040,11 @@ export const getEventBrackets = async (req, res) => {
             .eq('id', eventIdQuery)
             .maybeSingle();
         const categoryLabels = buildCategoryLabelMap(eventRow?.categories);
+        const sportOfCategory = new Map(
+            (Array.isArray(eventRow?.categories) ? eventRow.categories : [])
+                .filter((c) => c && c.sportKey)
+                .map((c) => [String(c.id), c.sportKey]),
+        );
 
         const { data, error } = await supabaseAdmin
             .from('event_brackets')
@@ -1129,6 +1136,8 @@ export const getEventBrackets = async (req, res) => {
                 // untouched: it is what the frontend selects and routes on, and
                 // what every bracket lookup joins against.
                 category_label: resolveBracketCategoryLabel(categoryKey, categoryLabels),
+                // Multi-sport events: which sport's draw this is.
+                ...(sportOfCategory.has(baseCategoryId(categoryKey)) ? { sport_key: sportOfCategory.get(baseCategoryId(categoryKey)) } : {}),
                 round_name: bracket.round_name || 'Round 1',
                 draw_type: drawType,
                 draw_data: drawData,

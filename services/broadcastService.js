@@ -54,7 +54,8 @@ const categoryLabel = (cat) => {
     const bits = [base];
     if (cat.gender && !alreadyMentions(cat.gender)) bits.push(`(${cat.gender})`);
     if (cat.matchType && !alreadyMentions(cat.matchType)) bits.push(`- ${cat.matchType}`);
-    return bits.join(" ");
+    // Multi-sport events: two sports may share a category name.
+    return cat.sportName ? `${cat.sportName}: ${bits.join(" ")}` : bits.join(" ");
 };
 
 const asArray = (value) => {

@@ -4,6 +4,7 @@ import { isUuid } from "./bracket/bracketHelpers.js";
 import { calculateAge, resolveAge } from "../utils/age.js";
 import { invalidateDashboardCache } from "../utils/dashboardCache.js";
 import { normalizeGender } from "../utils/playerProfileFields.js";
+import { withEnteredSports } from "../utils/sportScope.js";
 
 // Strip PostgREST filter-syntax chars and the % wildcard (it would match every
 // row). "_" is kept: as a LIKE wildcard it still matches a literal underscore,
@@ -238,7 +239,7 @@ export const getPlayerDetails = async (req, res) => {
             .map(c => typeof c === 'string' ? c : (c?.name || c?.category || c?.Category || ''))
             .filter(Boolean);
 
-        player.eventsParticipated = registrations ? registrations.map(reg => ({
+        player.eventsParticipated = registrations ? registrations.map(withEnteredSports).map(reg => ({
             eventId: reg.events?.id,
             eventName: reg.events?.name,
             sport: reg.events?.sport,

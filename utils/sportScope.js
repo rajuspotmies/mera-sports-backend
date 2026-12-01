@@ -137,6 +137,36 @@ export const baseCategoryId = (key) => text(key).replace(/_(?:HR|R)\d+$/i, "");
 /** Request fields that name a category by its text. */
 const LABEL_FIELDS = ["categoryLabel", "categoryName", "category_name", "category"];
 
+/** "table tennis" -> "Table Tennis". */
+export const sportTitle = (sport) => text(sport).replace(/\b\w/g, (c) => c.toUpperCase());
+
+/**
+ * Every category of a multi-sport event carries its sport's name (`sportName`),
+ * so registrations, receipts and lists can name it without reading the event.
+ */
+export const withSportNames = (categories, sports) => {
+    const names = new Map((sports || []).map((s) => [s.key, sportTitle(s.sport)]));
+    return (categories || []).map((cat) => {
+        const sportName = names.get(text(cat?.sportKey));
+        return sportName ? { ...cat, sportName } : cat;
+    });
+};
+
+/** "Badminton · U-15" for a category of a multi-sport event, else the label as it is. */
+export const withSport = (category, label) =>
+    category && typeof category === "object" && category.sportName ? `${category.sportName} · ${label}` : label;
+
+/**
+ * A registration row of a multi-sport event, with `events.sport` naming the
+ * sports it entered instead of "multi-sport". Other rows are returned as they are.
+ */
+export const withEnteredSports = (registration) => {
+    if (registration?.events?.sport !== MULTI_SPORT_VALUE) return registration;
+    const cats = Array.isArray(registration.categories) ? registration.categories : [];
+    const names = [...new Set(cats.map((c) => c?.sportName).filter(Boolean))];
+    return names.length > 0 ? { ...registration, events: { ...registration.events, sport: names.join(", ") } } : registration;
+};
+
 /** True when `key` is a category of the event, or a round of one. */
 export const isEventCategoryKey = (categories, key) => {
     const base = baseCategoryId(key);

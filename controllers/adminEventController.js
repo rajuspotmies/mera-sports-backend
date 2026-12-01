@@ -172,7 +172,9 @@ const registrationCategoryLabel = (c) => {
     const name = c.name || c.category || c.Category || c.id || "Unknown";
     const genderPart = c.gender ? ` (${c.gender})` : "";
     const type = c.matchType || c.match_type || c.type;
-    return `${name}${genderPart}${type ? ` - ${type}` : ""}`;
+    const label = `${name}${genderPart}${type ? ` - ${type}` : ""}`;
+    // Multi-sport events: two sports may share a category name.
+    return c.sportName ? `${c.sportName} · ${label}` : label;
 };
 
 /**
@@ -192,7 +194,8 @@ const matchesRegistrationFilters = (reg, { search, category, apartment }) => {
     }
     if (category) {
         const hit = parseRegistrationCategories(reg.categories).some((c) => {
-            const base = (c && typeof c === "object") ? (c.name || c.category || c.Category || c.id) : String(c);
+            // A multi-sport category is matched by its full label only.
+            const base = (c && typeof c === "object") ? (c.sportName ? null : c.name || c.category || c.Category || c.id) : String(c);
             return registrationCategoryLabel(c) === category || base === category;
         });
         if (!hit) return false;

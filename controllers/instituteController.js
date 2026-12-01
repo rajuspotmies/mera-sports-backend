@@ -3,6 +3,7 @@ import crypto from "crypto";
 import * as xlsx from "xlsx";
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { calculateAge } from "../utils/age.js";
+import { formatDateIST } from "../utils/dateFormat.js";
 import { getNextPlayerId } from "../utils/playerIdHelper.js";
 import { sendWelcomeWhatsApp } from "../utils/whatsapp.js";
 
@@ -508,7 +509,7 @@ export const finalizeBulkImport = async (req, res) => {
             const parsedDob = parseSheetDob(rawDob);
 
             if (!parsedDob) {
-                const shown = rawDob instanceof Date ? rawDob.toDateString() : String(rawDob ?? "").trim();
+                const shown = rawDob instanceof Date ? formatDateIST(rawDob, "") : String(rawDob ?? "").trim();
                 failed.push({
                     row,
                     errorField: "dob",

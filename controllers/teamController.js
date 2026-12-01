@@ -309,7 +309,7 @@ export const createTeam = async (req, res) => {
 const firstName = (name) => String(name || "").trim().split(/\s+/)[0] || "";
 
 /** "Ravi & Raju" — the name the registration page gives a pair left unnamed. */
-const autoTeamName = (captainName, members) => {
+export const autoTeamName = (captainName, members) => {
     const names = [firstName(captainName), ...(Array.isArray(members) ? members : []).map((m) => firstName(m?.name))].filter(Boolean);
     return names.length > 1 ? names.join(" & ") : `${firstName(captainName) || "My"}'s team`;
 };
@@ -318,7 +318,7 @@ const autoTeamName = (captainName, members) => {
  * Is this name just the players' first names joined ("&" or "/", any case,
  * ignoring a trailing "[tag]" like seeded "[seed-mc]")?
  */
-const isAutoTeamName = (teamName, captainName, members) => {
+export const isAutoTeamName = (teamName, captainName, members) => {
     const names = [firstName(captainName), ...(Array.isArray(members) ? members : []).map((m) => firstName(m?.name))]
         .filter(Boolean).map((n) => n.toLowerCase());
     if (names.length < 2) return false;

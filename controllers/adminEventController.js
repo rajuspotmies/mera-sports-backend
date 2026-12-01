@@ -551,7 +551,9 @@ const applyRegistrationStatus = async (ids, status) => {
     for (const reg of rows) {
         if (reg.team_id) notifyTeamOfStatus(reg.team_id, reg.events?.name || "the event", status);
 
-        const paymentKey = reg.transaction_id || reg.id;
+        // Per payment and player: every row of a payment has the same player
+        // unless an admin replaced the player on one entry.
+        const paymentKey = `${reg.transaction_id || reg.id}|${reg.player_id}`;
         if (notifiedPayments.has(paymentKey)) continue;
         notifiedPayments.add(paymentKey);
 

@@ -9,6 +9,7 @@ import { publishReceiptPdf } from "../utils/receiptDelivery.js";
 import { generateReceiptPdf, receiptFilename } from "../utils/receiptPdf.js";
 import { sendRegistrationReceiptWhatsApp, sendRegistrationWhatsApp } from "../utils/whatsapp.js";
 import { isReceiptEligible } from "../utils/approvalNotifications.js";
+import { formatDateIST } from "../utils/dateFormat.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { acceptsManual, acceptsRazorpay } from "../utils/paymentGateway.js";
 import { assertCommunityAllowed } from "../utils/communityRestriction.js";
@@ -1074,6 +1075,56 @@ export const registerFree = async (req, res) => {
  * (pending/rejected over verified), so a receipt is never released early.
  * Returns null when the caller owns no row with that number.
  */
+/**
+ * Lines for the receipt when an admin replaced the player on an entry of this
+ * registration: the new player's receipt says whom they replaced, and the
+ * original player's says which entry went to whom. Empty for every registration
+ * nobody was replaced on. Fail-soft: the receipt must never depend on this.
+ */
+const loadSwapNotes = async (registrationNo, userId, rows) => {
+    try {
+        const base = (fields) => supabaseAdmin
+            .from("registration_changes")
+            .select(fields)
+            .eq("registration_no", registrationNo)
+            .eq("kind", "replace_player")
+            .order("created_at", { ascending: true });
+        const FIELDS = "registration_id, category_label, from_player_id, from_player_name, from_player_code, to_player_id, to_player_name, to_player_code, created_at";
+        // `role` / `payer_id` come from a later migration: without them only the
+        // players who gave up or took over an entry get a line.
+        let { data, error } = await base(`${FIELDS}, role, payer_id`)
+            .or(`to_player_id.eq.${userId},from_player_id.eq.${userId},payer_id.eq.${userId}`);
+        if (error) {
+            ({ data, error } = await base(FIELDS).or(`to_player_id.eq.${userId},from_player_id.eq.${userId}`));
+        }
+        if (error || !Array.isArray(data)) return [];
+        const held = new Set(rows.map((r) => r.id).filter(Boolean));
+        const who = (name, code) => (code ? `${name || "a player"} (${code})` : name || "another player");
+        return data.flatMap((c) => {
+            const on = formatDateIST(c.created_at, "");
+            const when = on ? ` on ${on}` : "";
+            const label = c.category_label || "Entry";
+            const mine = held.has(c.registration_id);
+            if (c.role === "partner" || c.role === "member") {
+                // The payer keeps the entry; their partner or a team member changed.
+                if (String(c.payer_id) === String(userId) && mine) {
+                    return [`${label}: ${c.role} ${who(c.from_player_name, c.from_player_code)} replaced by ${who(c.to_player_name, c.to_player_code)}${when}`];
+                }
+                return [];
+            }
+            if (String(c.to_player_id) === String(userId) && mine) {
+                return [`${label}: replaced ${who(c.from_player_name, c.from_player_code)}${when}`];
+            }
+            if (String(c.from_player_id) === String(userId)) {
+                return [`${label}: given to ${who(c.to_player_name, c.to_player_code)}${when}`];
+            }
+            return [];
+        });
+    } catch {
+        return [];
+    }
+};
+
 const loadOwnedRegistration = async (registrationNo, userId, fields) => {
     const { data: rows, error } = await supabaseAdmin
         .from("event_registrations")
@@ -1087,6 +1138,7 @@ const loadOwnedRegistration = async (registrationNo, userId, fields) => {
     const unsettled = rows.find((r) => !isReceiptEligible(r.status));
     return {
         ...rows[0],
+        swapNotes: await loadSwapNotes(registrationNo, userId, rows),
         status: (unsettled || rows[0]).status,
         amount_paid: rows.reduce((sum, r) => sum + (Number(r.amount_paid) || 0), 0),
         categories: rows.flatMap((r) => (Array.isArray(r.categories) ? r.categories : (r.categories ? [r.categories] : []))),
@@ -1159,7 +1211,7 @@ export const downloadRegistrationReceipt = async (req, res) => {
         // make one receipt: every category, the total amount.
         const registration = await loadOwnedRegistration(
             registrationNo, userId,
-            "registration_no, player_id, event_id, categories, amount_paid, status, created_at, transaction_id, manual_transaction_id"
+            "id, registration_no, player_id, event_id, categories, amount_paid, status, created_at, transaction_id, manual_transaction_id"
         );
 
         // 404 rather than 403 for someone else's registration: registration
@@ -1204,6 +1256,7 @@ export const downloadRegistrationReceipt = async (req, res) => {
                 || null,
             paymentMode: transaction?.payment_mode
                 || (registration.manual_transaction_id ? "manual" : "razorpay"),
+            swapNotes: registration.swapNotes,
         });
 
         res.setHeader("Content-Type", "application/pdf");

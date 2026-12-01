@@ -34,6 +34,10 @@ export const notifyRegistrationApproved = (registrationId) => {
                     .from("event_registrations")
                     .select("categories, amount_paid")
                     .eq("transaction_id", reg.transaction_id)
+                    // Rows of one payment normally share a player; after an
+                    // admin replaced the player on an entry, each player gets
+                    // the receipt of the entries they hold.
+                    .eq("player_id", reg.player_id)
                     .order("created_at", { ascending: true });
                 if (Array.isArray(siblings) && siblings.length > 1) {
                     reg.categories = siblings.flatMap((s) =>

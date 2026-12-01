@@ -53,6 +53,7 @@ import {
 import {
     getSettings, updateSettings
 } from "../controllers/settingsController.js";
+import { getRegistrationChanges, replaceRegistrationPlayer } from "../controllers/registrationChangeController.js";
 import { fromBody, fromQuery, fromRow, requireEventAccess } from "../middleware/eventAccess.js";
 import { requirePermission, requireSuperAdmin, verifyAdmin } from "../middleware/rbacMiddleware.js";
 import { categoryScope } from "../middleware/sportCategoryScope.js";
@@ -128,6 +129,11 @@ router.get("/transactions", verifyAdmin, getTransactions);
 router.put("/transactions/:id/verify", verifyAdmin, registrationEvent, verifyTransaction);
 router.put("/transactions/:id/reject", verifyAdmin, registrationEvent, rejectTransaction);
 router.post("/transactions/bulk-update", verifyAdmin, bulkUpdateTransactions);
+
+/* ================= REGISTRATION CHANGES ================= */
+// Replace the player on a singles entry (before registration closes); history of an entry.
+router.post("/registrations/:id/replace-player", verifyAdmin, registrationEvent, replaceRegistrationPlayer);
+router.get("/registrations/:id/changes", verifyAdmin, registrationEvent, getRegistrationChanges);
 
 /* ================= NEWS MANAGEMENT ================= */
 router.get("/news", verifyAdmin, newsEventFromQuery, getEventNews);

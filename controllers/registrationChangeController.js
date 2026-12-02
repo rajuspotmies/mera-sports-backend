@@ -16,7 +16,7 @@ const fail = (res, err) => {
 };
 
 /** A player by Player ID (P100652) or user uuid; null when nobody matches. */
-const findPlayer = async (key) => {
+export const findPlayer = async (key) => {
     const value = String(key || "").trim();
     if (!value) return null;
     if (isUuid(value)) {
@@ -91,7 +91,7 @@ const changedBy = (req) => ({
     changed_by_name: req.user?.name || req.user?.email || null,
 });
 
-async function replaceSingles({ req, res, reg, event, newUser, reason, dryRun }) {
+export async function replaceSingles({ req, res, reg, event, newUser, reason, dryRun }) {
     const { data: oldUser, error: oldError } = await supabaseAdmin.from("users").select(USER_FIELDS).eq("id", reg.player_id).maybeSingle();
     if (oldError) throw oldError;
 
@@ -177,7 +177,7 @@ async function replaceSingles({ req, res, reg, event, newUser, reason, dryRun })
  * entry that uses it (other categories, past events), so it is never edited:
  * this entry is pointed at a COPY of the team with the new player in it.
  */
-async function replaceInTeam({ req, res, reg, event, newUser, reason, dryRun }) {
+export async function replaceInTeam({ req, res, reg, event, newUser, reason, dryRun, byPlayer = false }) {
     const [{ data: team, error: teamError }, oldUser] = await Promise.all([
         supabaseAdmin.from("player_teams").select("*").eq("id", reg.team_id).maybeSingle(),
         findPlayer(req.body?.oldPlayerId),
@@ -187,14 +187,21 @@ async function replaceInTeam({ req, res, reg, event, newUser, reason, dryRun }) 
     const plan = await assertCanReplaceInTeam({ reg, event, team, oldUser, newUser });
     const { cat, label, role, isCaptain, nextMembers } = plan;
 
+    // A captain sees who is who, but not another player's mobile or birth date.
+    const describe = (u) => {
+        const full = playerSummary(u);
+        return byPlayer ? { playerId: full.playerId, name: full.name, gender: full.gender } : full;
+    };
     const summary = {
         registrationNo: reg.registration_no,
         category: label,
         role,
         teamName: team.team_name,
-        from: playerSummary(oldUser),
-        to: playerSummary(newUser),
+        from: describe(oldUser),
+        to: describe(newUser),
     };
+    const actor = byPlayer ? "your captain" : "the organiser";
+    const Actor = byPlayer ? "Your captain" : "The organiser";
     if (dryRun) return res.json({ success: true, dryRun: true, ...summary });
 
     const captainId = isCaptain ? newUser.id : team.captain_id;
@@ -278,19 +285,20 @@ async function replaceInTeam({ req, res, reg, event, newUser, reason, dryRun }) 
         createNotification(
             newUser.id,
             "You have been entered in an event",
-            `The organiser entered you in ${eventName} (${label}) as ${placeWord === "captain" ? "the captain" : `a ${placeWord}`} of "${teamName}", in place of ${summary.from.name}. Registration number: ${reg.registration_no}.`,
+            `${Actor} entered you in ${eventName} (${label}) as ${placeWord === "captain" ? "the captain" : `a ${placeWord}`} of "${teamName}", in place of ${summary.from.name}. Registration number: ${reg.registration_no}.`,
             "success",
             "/dashboard?tab=events"
         ),
         createNotification(
             oldUser.id,
             "You were replaced in an entry",
-            `At the organiser's request you were replaced by ${summary.to.name} in "${team.team_name}" for ${eventName} (${label}, registration number ${reg.registration_no}).`,
+            `You were replaced by ${summary.to.name} in "${team.team_name}" for ${eventName} (${label}, registration number ${reg.registration_no}) by ${actor}.`,
             "warning",
             "/dashboard?tab=events"
         ),
     ];
     // The rest of the entry hears that their team mate changed.
+    // (Including the captain who asked: it happens when the new player accepts.)
     const others = new Set([
         ...(isCaptain ? [] : [String(reg.player_id)]),
         ...nextMembers.map((m) => (m?.id ? String(m.id) : null)).filter(Boolean),

@@ -45,7 +45,7 @@ const formatDate = (date) => {
 export const generateReceiptPdf = async (details) => {
     const {
         playerName, eventName, registrationNo, amount, category, date, status,
-        paymentId, paymentMode, swapNotes,
+        paymentId, paymentMode, swapNotes, cancelledNotes,
     } = details;
 
     const doc = new jsPDF({ unit: "pt", format: "a4" });
@@ -99,6 +99,7 @@ export const generateReceiptPdf = async (details) => {
         ["Status", String(status || "Confirmed")],
         // Set only when an admin replaced the player on this entry.
         ...(Array.isArray(swapNotes) ? swapNotes.map((note) => ["Swapped", note]) : []),
+        ...(Array.isArray(cancelledNotes) ? cancelledNotes.map((note) => ["Cancelled", note]) : []),
     ];
 
     const labelWidth = 130;

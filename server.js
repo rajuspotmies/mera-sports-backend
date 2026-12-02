@@ -24,6 +24,7 @@ import leagueRoutes from "./routes/leagueRoutes.js";
 import matchRoutes from "./routes/matchRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js"; // Added Notification Routes Import
 import paymentRoutes from "./routes/paymentRoutes.js"; // Added Payment Routes
+import cartRoutes from "./routes/cartRoutes.js";
 import instituteRoutes from "./routes/instituteRoutes.js"; // Added Institute Routes
 import playerDashboardRoutes from "./routes/playerDashboardroutes.js";
 import publicRoutes from "./routes/publicRoutes.js";
@@ -62,6 +63,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/auth", googleSyncRoutes);
 app.use("/api/events", eventRoutes);
 app.use("/api/payment", paymentRoutes); // Mounted Payment Routes
+app.use("/api/cart", cartRoutes);
 app.use("/api/analytics", analyticsRoutes); // Public, unauthenticated ingest from the player site
 // Mounted ahead of the generic /api/admin routers so the more specific prefix
 // always wins, regardless of what path patterns those routers grow later.

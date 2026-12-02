@@ -384,15 +384,20 @@ const TRANSACTION_ROW_FIELDS = `
 const groupRowsByPayment = (rows) => {
     const groups = new Map();
     for (const row of rows) {
-        const key = row.transaction_id ? `tx:${row.transaction_id}` : `row:${row.id}`;
+        // A cart payment can cover several tournaments: one line per tournament.
+        const key = row.transaction_id ? `tx:${row.transaction_id}:${row.event_id}` : `row:${row.id}`;
         if (!groups.has(key)) groups.set(key, []);
         const list = groups.get(key);
         if (!list.some((r) => r.id === row.id)) list.push(row);
     }
     return [...groups.values()].map((list) => {
-        const first = list[0];
+        // A cancelled entry does not decide the payment's status: the entries
+        // still standing do. All cancelled -> the payment reads cancelled.
+        const standing = list.filter((r) => r.status !== "cancelled");
+        const live = standing.length > 0 ? standing : list;
+        const first = live[0];
         const team = (r) => (Array.isArray(r.player_teams) ? r.player_teams[0] : r.player_teams) || null;
-        const unsettled = list.find((r) => r.status !== "verified");
+        const unsettled = live.find((r) => r.status !== "verified");
         return {
             ...first,
             status: (unsettled || first).status,
@@ -453,7 +458,10 @@ export const getTransactions = async (req, res) => {
                     .select(TRANSACTION_ROW_FIELDS)
                     .in("transaction_id", txIds.slice(i, i + 100));
                 if (sibErr) throw sibErr;
-                allRows = allRows.concat(siblings || []);
+                // Only the tournaments already on this page: a cart payment's
+                // other tournaments are not this line's (or this admin's).
+                const onPage = new Set((rows || []).map((r) => `${r.transaction_id}:${r.event_id}`));
+                allRows = allRows.concat((siblings || []).filter((r) => onPage.has(`${r.transaction_id}:${r.event_id}`)));
             }
         }
 
@@ -483,16 +491,18 @@ export const getTransactions = async (req, res) => {
  */
 const expandToPaymentRows = async (ids) => {
     const { data: rows, error } = await supabaseAdmin
-        .from("event_registrations").select("id, transaction_id").in("id", ids);
+        .from("event_registrations").select("id, transaction_id, event_id").in("id", ids);
     if (error) throw error;
+    // The same payment AND the same tournament (a cart payment spans several).
+    const wanted = new Set((rows || []).map((r) => `${r.transaction_id}:${r.event_id}`));
 
     const all = new Set((rows || []).map((r) => r.id));
     const txIds = [...new Set((rows || []).map((r) => r.transaction_id).filter(Boolean))];
     for (let i = 0; i < txIds.length; i += 100) {
         const { data: siblings, error: sibErr } = await supabaseAdmin
-            .from("event_registrations").select("id").in("transaction_id", txIds.slice(i, i + 100));
+            .from("event_registrations").select("id, transaction_id, event_id").in("transaction_id", txIds.slice(i, i + 100));
         if (sibErr) throw sibErr;
-        (siblings || []).forEach((s) => all.add(s.id));
+        (siblings || []).filter((s) => wanted.has(`${s.transaction_id}:${s.event_id}`)).forEach((s) => all.add(s.id));
     }
     return [...all];
 };
@@ -535,6 +545,9 @@ const applyRegistrationStatus = async (ids, status) => {
         .from("event_registrations")
         .update({ status })
         .in("id", allIds)
+        // A cancelled entry stays cancelled when the rest of its payment is
+        // approved or rejected.
+        .neq("status", "cancelled")
         .select("id, player_id, team_id, registration_no, transaction_id, events(name)");
     if (error) throw error;
     const rows = updatedRegs || [];
@@ -553,7 +566,7 @@ const applyRegistrationStatus = async (ids, status) => {
 
         // Per payment and player: every row of a payment has the same player
         // unless an admin replaced the player on one entry.
-        const paymentKey = `${reg.transaction_id || reg.id}|${reg.player_id}`;
+        const paymentKey = `${reg.transaction_id || reg.id}|${reg.player_id}|${reg.registration_no}`;
         if (notifiedPayments.has(paymentKey)) continue;
         notifiedPayments.add(paymentKey);
 

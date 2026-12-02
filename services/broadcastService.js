@@ -192,6 +192,8 @@ export const resolveAudience = async ({ type, eventId, categoryId, includeTeamMe
     };
 
     for (const reg of rows) {
+        // A cancelled entry is no longer part of the event.
+        if (reg.status === "cancelled") continue;
         const regCategories = asArray(reg.categories)
             .filter(Boolean)
             .map((cat) => ({

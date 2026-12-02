@@ -66,7 +66,7 @@ const buildEventAnalytics = async (eventIds) => {
 
     for (const r of rows) {
         const e = byEvent.get(String(r.event_id));
-        if (!e || r.status === "rejected") continue;
+        if (!e || r.status === "rejected" || r.status === "cancelled") continue;
         e.registrations.add(paymentKey(r));
         if (r.player_id) e.players.add(r.player_id);
         if (PENDING_STATUSES.includes(r.status)) e.pending.add(paymentKey(r));

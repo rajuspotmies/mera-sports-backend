@@ -38,6 +38,8 @@ export const notifyRegistrationApproved = (registrationId) => {
                     // admin replaced the player on an entry, each player gets
                     // the receipt of the entries they hold.
                     .eq("player_id", reg.player_id)
+                    .eq("event_id", reg.event_id)
+                    .neq("status", "cancelled")
                     .order("created_at", { ascending: true });
                 if (Array.isArray(siblings) && siblings.length > 1) {
                     reg.categories = siblings.flatMap((s) =>

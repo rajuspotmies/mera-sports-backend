@@ -10,6 +10,8 @@ import { generateReceiptPdf, receiptFilename } from "../utils/receiptPdf.js";
 import { sendRegistrationReceiptWhatsApp, sendRegistrationWhatsApp } from "../utils/whatsapp.js";
 import { isReceiptEligible } from "../utils/approvalNotifications.js";
 import { formatDateIST } from "../utils/dateFormat.js";
+import { afterEntriesRecorded } from "../utils/entriesRecorded.js";
+import { completeCartCheckout } from "./cartController.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { acceptsManual, acceptsRazorpay } from "../utils/paymentGateway.js";
 import { assertCommunityAllowed } from "../utils/communityRestriction.js";
@@ -118,7 +120,7 @@ const findExistingOrderRecord = async (orderId) => {
  * insert fails the transaction row is removed, so a retry re-attempts both.
  * Returns { transaction, registrationNo, rows }.
  */
-const buildRegistrationRows = ({ registrationNo, transactionId, userId, eventId, groups, rowFields }) =>
+export const buildRegistrationRows = ({ registrationNo, transactionId, userId, eventId, groups, rowFields }) =>
     groups.map((g) => ({
         event_id: eventId,
         player_id: userId,
@@ -134,7 +136,7 @@ const buildRegistrationRows = ({ registrationNo, transactionId, userId, eventId,
 // who just paid — and every partner/team-mate they entered — keeps seeing
 // "No events found" until the TTL lapses, while the admin screen already
 // shows the registration.
-const invalidateDashboardsFor = async (userId, groups) => {
+export const invalidateDashboardsFor = async (userId, groups) => {
     const teamIds = [...new Set(groups.map((g) => g.teamId).filter(Boolean))];
     await Promise.allSettled([
         invalidateDashboardForRegistration({ userId }),
@@ -157,6 +159,8 @@ const insertRegistrationRows = async ({ transaction, userId, eventId, groups, ro
     }
 
     await invalidateDashboardsFor(userId, groups);
+    // Not awaited: the registration is recorded whatever these find.
+    afterEntriesRecorded({ userId, eventId, groups, registrationNo });
 
     return { transaction, registrationNo, rows };
 };
@@ -186,7 +190,7 @@ const recordVerifiedRegistration = async ({ orderId, paymentId, userId, eventId,
 const allCategoriesOf = (groups) => groups.flatMap((g) => g.categories || []);
 
 // Email + WhatsApp + team notifications — fire-and-forget, never blocks the response.
-const dispatchRegistrationSideEffects = ({ userId, eventId, registrationNo, amount, groups, paymentId, paymentMode = "razorpay", status = "Confirmed" }) => {
+export const dispatchRegistrationSideEffects = ({ userId, eventId, registrationNo, amount, groups, paymentId, paymentMode = "razorpay", status = "Confirmed" }) => {
     const categories = allCategoriesOf(groups);
     (async () => {
         try {
@@ -322,7 +326,7 @@ async function notifyTeamMembersOfRegistration(teamId, eventId, categories = [],
  * player is told about a problem before paying, by the same rules that guard
  * the write. Throws statusCode-400 errors.
  */
-const validateRequestForUser = async (event, userId, body) => {
+export const validateRequestForUser = async (event, userId, body, { ignoreSlots = false } = {}) => {
     const { data: payingUser } = await supabaseAdmin
         .from("users").select("gender, dob, age, apartment, institute_name").eq("id", userId).maybeSingle();
     const result = await validateRegistrationEntries({
@@ -330,6 +334,7 @@ const validateRequestForUser = async (event, userId, body) => {
         userId,
         payingUser,
         entries: entriesFromRequest(body),
+        ignoreSlots,
     });
     // Community-restricted events: checked before anything is paid, so a
     // player outside the allowed communities is never charged.
@@ -756,6 +761,14 @@ export const razorpayWebhook = async (req, res) => {
             const amountPaise = paymentEntity?.amount; // in paise
             const notes = paymentEntity?.notes || {};
 
+            // A cart order (several tournaments) has its own recorder. It
+            // ignores an order that is not in this database (QA and PROD share
+            // one Razorpay account).
+            if (notes.cartCheckoutId) {
+                await completeCartCheckout({ orderId, paymentId });
+                return res.json({ received: true });
+            }
+
             // Idempotency check — skip if already processed by frontend callback
             const { data: existing, error: existingErr } = await supabaseAdmin
                 .from("transactions")
@@ -849,7 +862,10 @@ export const submitManualPayment = async (req, res) => {
         let fee;
         let groups;
         try {
-            ({ fee, groups } = await validateRequestForUser(eventForEligibility, userId, req.body));
+            // A full category is not refused here: the player has already paid
+            // by UPI (/validate-registration stops them before that). The entry
+            // is kept and the organiser is told it is over the limit.
+            ({ fee, groups } = await validateRequestForUser(eventForEligibility, userId, req.body, { ignoreSlots: true }));
         } catch (eligErr) {
             if (eligErr.statusCode === 400) return res.status(400).json(badRequestBody(eligErr));
             throw eligErr;
@@ -1135,13 +1151,23 @@ const loadOwnedRegistration = async (registrationNo, userId, fields) => {
     if (error) throw error;
     if (!rows || rows.length === 0) return null;
 
-    const unsettled = rows.find((r) => !isReceiptEligible(r.status));
+    // A cancelled entry neither blocks the receipt of the others nor appears
+    // in it as an entry; it gets a line of its own.
+    const categoriesOf = (r) => (Array.isArray(r.categories) ? r.categories : (r.categories ? [r.categories] : []));
+    const standing = rows.filter((r) => r.status !== "cancelled");
+    const live = standing.length > 0 ? standing : rows;
+    const cancelled = standing.length > 0 ? rows.filter((r) => r.status === "cancelled") : [];
+    const cancelledNotes = cancelled.flatMap(categoriesOf).map((c) =>
+        `${(c && typeof c === "object" ? [c.sportName, c.name || c.category].filter(Boolean).join(" · ") : c) || "Entry"}: cancelled, not included above`);
+
+    const unsettled = live.find((r) => !isReceiptEligible(r.status));
     return {
-        ...rows[0],
+        ...live[0],
         swapNotes: await loadSwapNotes(registrationNo, userId, rows),
-        status: (unsettled || rows[0]).status,
-        amount_paid: rows.reduce((sum, r) => sum + (Number(r.amount_paid) || 0), 0),
-        categories: rows.flatMap((r) => (Array.isArray(r.categories) ? r.categories : (r.categories ? [r.categories] : []))),
+        cancelledNotes,
+        status: (unsettled || live[0]).status,
+        amount_paid: live.reduce((sum, r) => sum + (Number(r.amount_paid) || 0), 0),
+        categories: live.flatMap(categoriesOf),
         screenshot_url: rows.find((r) => r.screenshot_url)?.screenshot_url || null,
     };
 };
@@ -1257,6 +1283,7 @@ export const downloadRegistrationReceipt = async (req, res) => {
             paymentMode: transaction?.payment_mode
                 || (registration.manual_transaction_id ? "manual" : "razorpay"),
             swapNotes: registration.swapNotes,
+            cancelledNotes: registration.cancelledNotes,
         });
 
         res.setHeader("Content-Type", "application/pdf");

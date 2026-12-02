@@ -11,6 +11,8 @@ import {
     updateFamilyMember,
     updateProfile
 } from "../controllers/playerController.js";
+import { cancelMyEntry, getMyEntry, replaceMyPlayer } from "../controllers/playerEntryController.js";
+import { acceptRequest, declineRequest, listMyRequests, withdrawRequest } from "../controllers/registrationRequestController.js";
 import { verifyPlayer } from "../middleware/rbacMiddleware.js";
 
 // ── Size limits ──
@@ -43,6 +45,17 @@ router.post("/check-password", verifyPlayer, checkPassword);
 router.put("/update-profile", verifyPlayer, updateProfile);
 router.put("/change-password", verifyPlayer, changePassword);
 router.delete("/delete-account", verifyPlayer, deleteAccount);
+
+/* ================= MY ENTRIES ================= */
+// Doubles / team (captain): cancel at once; a new partner must accept.
+// Singles: cancel and replacement wait for the admin's approval.
+router.get("/entries/:id", verifyPlayer, getMyEntry);
+router.post("/entries/:id/replace", verifyPlayer, replaceMyPlayer);
+router.post("/entries/:id/cancel", verifyPlayer, cancelMyEntry);
+router.get("/requests", verifyPlayer, listMyRequests);
+router.post("/requests/:id/accept", verifyPlayer, acceptRequest);
+router.post("/requests/:id/decline", verifyPlayer, declineRequest);
+router.post("/requests/:id/withdraw", verifyPlayer, withdrawRequest);
 
 /* ================= FAMILY MEMBERS ================= */
 router.post("/add-family-member", verifyPlayer, addFamilyMember);

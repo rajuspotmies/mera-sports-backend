@@ -59,6 +59,9 @@ const getAssignedEventIdsForAdmin = async (adminId) => {
 // ── Which fields a create/edit request may set ───────────────────────────────
 // Everything else in the body (created_by, qr_code, public_id, assigned_by…)
 // is ignored. Before this, both handlers wrote whatever the client sent.
+// events.cancellation_last_date: a "YYYY-MM-DD" day, or null for none.
+const dayOrNull = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value || "").slice(0, 10)) ? String(value).slice(0, 10) : null);
+
 const EVENT_EDITABLE_FIELDS = [
     "name", "sport", "location", "venue", "start_date", "end_date", "start_time",
     "banner_image", "document_file", "document_url", "document_description", "is_document_required",
@@ -73,6 +76,7 @@ const EVENT_EDITABLE_FIELDS = [
     "single_category_only",
     // Count age groups in the event's year instead of the registration year (registrationRules.eventAgeYear).
     "age_by_event_year",
+    "cancellation_last_date",
 ];
 // Who runs an event and its lifecycle status are the superadmin's call.
 const SUPERADMIN_ONLY_EVENT_FIELDS = ["assigned_admin_ids", "assigned_to", "status"];
@@ -348,6 +352,8 @@ export const getEventDetails = async (req, res) => {
         // Events from before the column existed read as "off".
         eventData.single_category_only = eventData.single_category_only === true;
         eventData.age_by_event_year = eventData.age_by_event_year === true;
+        if (dayOrNull(eventData.cancellation_last_date)) eventData.cancellation_last_date = dayOrNull(eventData.cancellation_last_date);
+        else delete eventData.cancellation_last_date;
         eventData.allowed_institute_names = normalizeInstituteNames(eventData.allowed_institute_names);
         try {
             eventData.allowed_communities = eventData.community_restrictions_enabled
@@ -462,6 +468,8 @@ export const createEvent = async (req, res) => {
         if (Object.prototype.hasOwnProperty.call(pickedFields, "age_by_event_year")) {
             pickedFields.age_by_event_year = pickedFields.age_by_event_year === true;
         }
+        if (dayOrNull(pickedFields.cancellation_last_date)) pickedFields.cancellation_last_date = dayOrNull(pickedFields.cancellation_last_date);
+        else delete pickedFields.cancellation_last_date;
         const communityError = await applyCommunityRestriction(pickedFields);
         if (communityError) return res.status(400).json({ message: communityError });
 
@@ -716,6 +724,9 @@ export const updateEvent = async (req, res) => {
         }
         if (updates.hasOwnProperty('age_by_event_year')) {
             updates.age_by_event_year = updates.age_by_event_year === true;
+        }
+        if (updates.hasOwnProperty('cancellation_last_date')) {
+            updates.cancellation_last_date = dayOrNull(updates.cancellation_last_date);
         }
         const sportsRefusal = await applyMultiSportRules(id, req.body, updates);
         if (sportsRefusal) {

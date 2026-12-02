@@ -245,7 +245,7 @@ export const getPlayerDetails = async (req, res) => {
             sport: reg.events?.sport,
             categories: categoryLabels(reg),
             registrationId: reg.registration_no,
-            paymentStatus: reg.status === 'verified' ? 'paid' : (reg.status === 'rejected' ? 'failed' : 'pending'),
+            paymentStatus: reg.status === 'verified' ? 'paid' : (reg.status === 'rejected' || reg.status === 'cancelled' ? 'failed' : 'pending'),
             playerStatus: reg.status,
             eventDate: reg.events?.start_date,
             eventTime: reg.events?.start_time || "N/A",

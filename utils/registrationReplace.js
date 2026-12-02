@@ -33,7 +33,8 @@ import {
     SINGLE_CATEGORY_MESSAGE,
     SINGLE_CATEGORY_PER_SPORT_MESSAGE,
 } from "./registrationRules.js";
-import { categoryClosedReason } from "./registrationWindow.js";
+import { formatDateIST } from "./dateFormat.js";
+import { categoryClosedReason, istDayKey } from "./registrationWindow.js";
 import { baseCategoryId, isMultiSport } from "./sportScope.js";
 
 /** Accounts that can hold a place in a category. */
@@ -117,9 +118,11 @@ const isTeamRow = (reg) => Boolean(reg?.team_id);
  * its category exists, is still open for registration, and has no draw, league
  * or matches. Returns { entry, cat, label, normalized }.
  */
-const loadEntryContext = async ({ reg, event }) => {
+export const loadEntryContext = async ({ reg, event, action = "replace" }) => {
+    const adminCancel = action === "admin-cancel";
+    const cancelling = adminCancel || action === "cancel";
     if (!isActiveRegistrationStatus(reg.status)) {
-        throw conflict("Only an active entry can be replaced. This one is " + String(reg.status || "inactive") + ".", "ENTRY_NOT_ACTIVE");
+        throw conflict(`Only an active entry can be ${cancelling ? "cancelled" : "replaced"}. This one is ${String(reg.status || "inactive")}.`, "ENTRY_NOT_ACTIVE");
     }
 
     const entry = singleEntryOf(reg);
@@ -142,9 +145,20 @@ const loadEntryContext = async ({ reg, event }) => {
     // organiser's switch or by the category's own last date.
     const rawCat = (Array.isArray(event.categories) ? event.categories : [])
         .find((c) => c && typeof c === "object" && String(c.id) === String(cat.id));
-    if (categoryClosedReason(rawCat || cat)) {
+    const lastCancelDay = String(event.cancellation_last_date || "").slice(0, 10);
+    if (cancelling && lastCancelDay) {
+        if (!adminCancel && istDayKey() > lastCancelDay) {
+            throw conflict(
+                `The last date to cancel an entry (${formatDateIST(lastCancelDay)}) has passed. Contact the organiser.`,
+                "CANCEL_DATE_PASSED",
+                { categoryId: String(cat.id) }
+            );
+        }
+    } else if (!adminCancel && categoryClosedReason(rawCat || cat)) {
         throw conflict(
-            `Registration for "${label}" has closed, so its players can no longer be replaced.`,
+            cancelling
+                ? `Registration for "${label}" has closed, so the entry can no longer be cancelled.`
+                : `Registration for "${label}" has closed, so its players can no longer be replaced.`,
             "REGISTRATION_CLOSED",
             { categoryId: String(cat.id) }
         );
@@ -152,8 +166,10 @@ const loadEntryContext = async ({ reg, event }) => {
 
     if (await categoryHasCompetitionData(event, cat)) {
         throw conflict(
-            `"${label}" already has a draw, league or matches, so a player cannot be swapped here. `
-            + "If a player is absent, handle it inside the draw.",
+            cancelling
+                ? `"${label}" already has a draw, league or matches, so the entry can no longer be cancelled here. Contact the organiser.`
+                : `"${label}" already has a draw, league or matches, so a player cannot be swapped here. `
+                    + "If a player is absent, handle it inside the draw.",
             "DRAW_EXISTS",
             { categoryId: String(cat.id) }
         );

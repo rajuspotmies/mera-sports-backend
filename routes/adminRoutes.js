@@ -54,6 +54,7 @@ import {
     getSettings, updateSettings
 } from "../controllers/settingsController.js";
 import { getRegistrationChanges, replaceRegistrationPlayer } from "../controllers/registrationChangeController.js";
+import { adminCancelEntry, approveRequest, listEventRequests, rejectRequest } from "../controllers/registrationRequestController.js";
 import { fromBody, fromQuery, fromRow, requireEventAccess } from "../middleware/eventAccess.js";
 import { requirePermission, requireSuperAdmin, verifyAdmin } from "../middleware/rbacMiddleware.js";
 import { categoryScope } from "../middleware/sportCategoryScope.js";
@@ -134,6 +135,11 @@ router.post("/transactions/bulk-update", verifyAdmin, bulkUpdateTransactions);
 // Replace the player on a singles entry (before registration closes); history of an entry.
 router.post("/registrations/:id/replace-player", verifyAdmin, registrationEvent, replaceRegistrationPlayer);
 router.get("/registrations/:id/changes", verifyAdmin, registrationEvent, getRegistrationChanges);
+router.post("/registrations/:id/cancel", verifyAdmin, registrationEvent, adminCancelEntry);
+// Singles players' cancel / replace requests, approved or rejected by the admin.
+router.get("/registration-requests", verifyAdmin, requireEventAccess(fromQuery("eventId")), listEventRequests);
+router.post("/registration-requests/:id/approve", verifyAdmin, requireEventAccess(fromRow("registration_requests")), approveRequest);
+router.post("/registration-requests/:id/reject", verifyAdmin, requireEventAccess(fromRow("registration_requests")), rejectRequest);
 
 /* ================= NEWS MANAGEMENT ================= */
 router.get("/news", verifyAdmin, newsEventFromQuery, getEventNews);

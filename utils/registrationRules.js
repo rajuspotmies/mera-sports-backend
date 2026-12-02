@@ -132,6 +132,8 @@ export const normalizeEventCategories = (event) => {
             registrationClosed: isObj ? c.registrationClosed === true : false,
             // Read by assertPlayerEligible. Never persisted (toCategoryObject).
             ageRules: resolveCategoryAgeRules(isObj ? c : null, name),
+            // Places in the category; absent when the organiser gave no number.
+            ...(isObj && parsePositiveInt(c.openings) ? { openings: parsePositiveInt(c.openings) } : {}),
             minTeamSize: isObj ? parsePositiveInt(c.minTeamSize) : null,
             maxTeamSize: isObj ? parsePositiveInt(c.maxTeamSize) : null,
             ...(isObj && c.sportKey ? { sportKey: String(c.sportKey), sportName: sportNames.get(c.sportKey) || c.sportName || "" } : {}),
@@ -541,6 +543,12 @@ export const categoryParticipants = (activeEntries, requestedCats) => {
     return result;
 };
 
+/** How many active entries a category holds. */
+export const countCategoryEntries = (activeEntries, cat) => {
+    const target = buildCategoryTarget(cat.id, `${cat.name} - ${cat.gender} - ${cat.matchType}`);
+    return activeEntries.filter((e) => registrationMatchesCategory({ categories: [e.entry] }, target)).length;
+};
+
 // A player's one place is per event, or per sport in a multi-sport event.
 export const holderKey = (userId, sportKey) => (sportKey ? `${userId}|${sportKey}` : String(userId));
 
@@ -616,7 +624,7 @@ export const entriesFromRequest = (body) => {
  * Returns { fee, groups, categoryObjects } where `groups` are the rows to write:
  * one per Doubles/Team entry, then one for all singles.
  */
-export const validateRegistrationEntries = async ({ event, userId, payingUser, entries }) => {
+export const validateRegistrationEntries = async ({ event, userId, payingUser, entries, ignoreSlots = false }) => {
     if (!Array.isArray(entries) || entries.length === 0) {
         throw badRequest("Select at least one category");
     }
@@ -751,6 +759,20 @@ export const validateRegistrationEntries = async ({ event, userId, payingUser, e
                 throw badRequest(
                     `${memberDisplay(member, user)} is already registered in "${categoryLabel(r.cat)}". A player can be entered only once per category.`,
                     "ALREADY_REGISTERED", extra
+                );
+            }
+        }
+    }
+
+    // A category with a number of openings takes no more than that. One active
+    // entry (a player, or a pair / team) holds one place.
+    if (!ignoreSlots) {
+        for (const r of resolved) {
+            if (!r.cat.openings) continue;
+            if (countCategoryEntries(activeEntries, r.cat) >= r.cat.openings) {
+                throw badRequest(
+                    `"${categoryLabel(r.cat)}" is full: all ${r.cat.openings} places are taken.`,
+                    "CATEGORY_FULL", { categoryId: String(r.cat.id) }
                 );
             }
         }

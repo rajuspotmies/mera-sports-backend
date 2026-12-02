@@ -27,6 +27,13 @@ const tableMissing = (error) => ["42P01", "PGRST205"].includes(error?.code);
 
 const refuse = (res, status, code, message) => res.status(status).json({ success: false, code, message });
 const fail = (res, err, what) => {
+    // A Razorpay refusal carries a status code (401 for bad keys) and no
+    // message. Passed on as it is, the player saw nothing and the app could
+    // read a 401 as an expired login.
+    if (err?.statusCode && err?.error && !err.message) {
+        console.error(`${what} RAZORPAY ERROR:`, err.statusCode, err.error?.description || err.error);
+        return refuse(res, 502, "PAYMENT_GATEWAY", "Online payment could not be started. Please try again, or pay by QR.");
+    }
     if (err?.statusCode && err.statusCode < 500) {
         return res.status(err.statusCode).json({ success: false, ...badRequestBody(err) });
     }

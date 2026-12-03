@@ -281,6 +281,39 @@ const validateTeamMembers = (members, captainId) => {
     return null;
 };
 
+/** The same people, whatever order they were added in. */
+const sameRoster = (a, b) => {
+    const left = Array.isArray(a) ? a : [];
+    const right = Array.isArray(b) ? b : [];
+    const upper = (v) => String(v ?? "").trim().toUpperCase();
+    const samePerson = (x, y) => (!!upper(x?.player_id) && upper(x.player_id) === upper(y?.player_id))
+        || (!!upper(x?.id) && upper(x.id) === upper(y?.id));
+    return left.length > 0 && left.length === right.length
+        && left.every((x) => right.some((y) => samePerson(x, y)));
+};
+
+/**
+ * The captain's existing pair or team with exactly these players in this sport,
+ * or null. Deleted teams do not count.
+ */
+const findSameTeam = async (captainId, sport, members, exceptId) => {
+    const { data, error } = await supabaseAdmin.from('player_teams').select('*').eq('captain_id', captainId)
+        .or('status.is.null,status.neq.deleted')
+        .order('created_at', { ascending: false });
+    if (error) throw error;
+    const wanted = String(sport || "").trim().toLowerCase();
+    return (data || []).find((t) => t.id !== exceptId
+        && String(t.sport || "").trim().toLowerCase() === wanted
+        && sameRoster(t.members, members)) || null;
+};
+
+const refuseDuplicateTeam = (res, team) => res.status(409).json({
+    success: false,
+    code: "DUPLICATE_TEAM",
+    message: `You already have a ${team.members.length === 1 ? "pair" : "team"} with these players: "${team.team_name}". Use that one.`,
+    team,
+});
+
 export const createTeam = async (req, res) => {
     try {
         const { team_name, sport, members } = req.body;
@@ -288,6 +321,9 @@ export const createTeam = async (req, res) => {
 
         const memberError = validateTeamMembers(members, userId);
         if (memberError) return res.status(400).json({ success: false, message: memberError });
+
+        const same = await findSameTeam(userId, sport, members);
+        if (same) return refuseDuplicateTeam(res, same);
 
         const { data: profile } = await supabaseAdmin.from('users').select('first_name, last_name, mobile').eq('id', userId).maybeSingle();
         const captainName = profile ? `${profile.first_name} ${profile.last_name}`.trim() : "Unknown";
@@ -398,6 +434,13 @@ export const updateTeam = async (req, res) => {
         const rosterChanged = memberKeySet(team.members).join("|") !== memberKeySet(nextMembers).join("|");
         if (rosterChanged && nextName === team.team_name && isAutoTeamName(team.team_name, team.captain_name, team.members)) {
             nextName = autoTeamName(team.captain_name, nextMembers);
+        }
+
+        // Editing must not turn this team into a copy of another one. A plain
+        // rename is never refused, so older duplicates stay editable.
+        if (rosterChanged || (sport !== undefined && String(sport || "").toLowerCase() !== String(team.sport || "").toLowerCase())) {
+            const same = await findSameTeam(userId, sport ?? team.sport, nextMembers, team.id);
+            if (same) return refuseDuplicateTeam(res, same);
         }
 
         const { data: updatedTeam, error } = await supabaseAdmin.from('player_teams').update({ team_name: nextName, sport, members: nextMembers }).eq('id', id).select().maybeSingle();

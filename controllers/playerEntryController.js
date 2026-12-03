@@ -5,7 +5,9 @@
  *   - replace a partner / member: the new player is asked and must accept
  *   - cancel the entry: at once
  * Singles (the player on the entry):
- *   - cancel, or give the entry to another player: the admin must approve
+ *   - cancel: the admin must approve
+ *   - give the entry to another player: that player must accept, then the admin
+ *     must approve
  *
  * Replacement is allowed until registration for the category closes; cancelling
  * until the event's cancellation date (or registration close when it has none).
@@ -125,7 +127,8 @@ const publicPlayer = (u) => ({ playerId: u.player_id || null, name: nameOf(u), g
  * body: { newPlayerId, oldPlayerId?, dryRun? }  (oldPlayerId: doubles / team)
  *
  * Nothing changes here. The request is checked and recorded; it takes effect
- * when the new player accepts (doubles / team) or the admin approves (singles).
+ * when the new player accepts (doubles / team), or after they accept and the
+ * admin approves (singles).
  */
 export const replaceMyPlayer = async (req, res) => {
     try {
@@ -152,8 +155,9 @@ export const replaceMyPlayer = async (req, res) => {
             ({ label } = await assertCanReplace({ reg, event, newUser }));
         }
 
-        const approver = reg.team_id ? "partner" : "admin";
-        const summary = { approver, category: label, from: oldUser ? publicPlayer(oldUser) : null, to: publicPlayer(newUser) };
+        // The incoming player answers first, for singles as well.
+        const approver = "partner";
+        const summary = { approver, thenAdmin: !reg.team_id, category: label, from: oldUser ? publicPlayer(oldUser) : null, to: publicPlayer(newUser) };
         if (req.body?.dryRun === true) return res.json({ success: true, dryRun: true, ...summary });
 
         await createRequest({ req, reg, event, team, kind: "replace", approver, label, oldUser, newUser });

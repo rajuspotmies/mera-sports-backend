@@ -1,13 +1,16 @@
 /**
  * Changes waiting for a yes (table registration_requests):
- *   approver 'partner' — the new partner / team member accepts or declines
+ *   approver 'partner' — the incoming player accepts or declines
  *   approver 'admin'   — the admin approves or rejects a singles request
+ * A singles replacement goes through both: the incoming player first, then the
+ * same row passes to the admin.
  * Nothing about the entry changes until then, and every rule is checked again
  * at that moment (the same code as an admin's own change).
  */
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { createNotification } from "../services/notificationService.js";
 import { cancelEntry } from "../utils/entryCancel.js";
+import { assertCanReplace } from "../utils/registrationReplace.js";
 import { badRequestBody } from "../utils/registrationRules.js";
 import { findPlayer, replaceInTeam, replaceSingles } from "./registrationChangeController.js";
 
@@ -78,8 +81,10 @@ export const createRequest = async ({ req, reg, event, team, kind, approver, lab
     if (approver === "partner") {
         await createNotification(
             newUser.id,
-            "You are asked to join a team entry",
-            `${myName} wants you in "${team.team_name}" for ${eventName} (${label}) in place of ${nameOf(oldUser)}. Accept or decline it on your dashboard.`,
+            team ? "You are asked to join a team entry" : "You are offered an entry",
+            team
+                ? `${myName} wants you in "${team.team_name}" for ${eventName} (${label}) in place of ${nameOf(oldUser)}. Accept or decline it on your dashboard.`
+                : `${myName} wants to give you their entry in ${eventName} (${label}). Accept or decline it on your dashboard; the organiser then has to approve it.`,
             "info",
             "/dashboard?tab=events"
         );
@@ -157,6 +162,7 @@ const perform = async (request, actorReq) => {
             reason: request.reason || "Cancellation requested by the player",
             // Asked in time (checked then); the approval only needs no draw yet.
             by: "admin",
+            requested: true,
         });
         return { status: 200, body: { success: true, ...result } };
     }
@@ -172,7 +178,7 @@ const perform = async (request, actorReq) => {
     };
     const args = { req, res, reg, event, newUser, reason: request.reason || "Requested by the player", dryRun: false };
     if (reg.team_id) await replaceInTeam({ ...args, byPlayer: true });
-    else await replaceSingles(args);
+    else await replaceSingles({ ...args, requested: true });
     return answer;
 };
 
@@ -195,6 +201,54 @@ const settle = async (req, res, request, what) => {
     return res.json({ success: true, kind: request.kind });
 };
 
+/** A singles player's offer of their own entry (a captain never offers theirs). */
+const isSinglesOffer = (r) => r.kind === "replace" && String(r.old_player_id) === String(r.requested_by);
+
+/**
+ * The incoming player of a singles replacement says yes. Nothing about the
+ * entry changes: the request moves on to the admin.
+ */
+const passToAdmin = async (req, res, request) => {
+    const { data: reg, error } = await supabaseAdmin
+        .from("event_registrations")
+        .select("id, event_id, player_id, team_id, registration_no, status, categories")
+        .eq("id", request.registration_id).maybeSingle();
+    if (error) throw error;
+    if (!reg || String(reg.player_id) !== String(request.requested_by)) {
+        return refuse(res, 409, "ENTRY_CHANGED", "This entry has changed since the request was made.");
+    }
+    const [{ data: event, error: eventError }, newUser] = await Promise.all([
+        supabaseAdmin.from("events").select("*").eq("id", reg.event_id).maybeSingle(),
+        findPlayer(request.new_player_id),
+    ]);
+    if (eventError) throw eventError;
+    if (!event) return refuse(res, 404, "NOT_FOUND", "Event not found");
+    // The player hears now, not at approval, that they can no longer take it.
+    await assertCanReplace({ reg, event, newUser });
+
+    const { data: moved, error: moveError } = await supabaseAdmin
+        .from("registration_requests")
+        .update({ approver: "admin" })
+        .eq("id", request.id).eq("status", "pending").eq("approver", "partner")
+        .select("id");
+    if (moveError) throw moveError;
+    if (!moved || moved.length === 0) return refuse(res, 409, "ALREADY_DECIDED", "This request was already answered.");
+
+    const eventName = event.name || "an event";
+    await Promise.allSettled([
+        tellRequester(request, "Your request was accepted",
+            `${request.new_player_name} accepted your entry: ${describe(request)}. It now waits for the organiser's approval.`, "info"),
+        ...(event.assigned_to ? [createNotification(
+            event.assigned_to,
+            "Player replacement request",
+            `${request.requested_by_name} asks to give their entry to ${request.new_player_name}, who has accepted: ${eventName} (${request.category_label}), registration number ${request.registration_no}.`,
+            "info",
+            `/events/${reg.event_id}?tab=players`
+        )] : []),
+    ]);
+    return res.json({ success: true, kind: request.kind, waiting: "admin" });
+};
+
 const tellRequester = (request, title, message, type) =>
     createNotification(request.requested_by, title, message, type, "/dashboard?tab=events");
 
@@ -206,7 +260,7 @@ const describe = (r) => `${r.category_label} (registration number ${r.registrati
 export const listMyRequests = async (req, res) => {
     try {
         const me = req.user.id;
-        const FIELDS = "id, kind, approver, status, event_id, registration_id, category_label, requested_by, requested_by_name, old_player_name, new_player_name, new_player_code, created_at";
+        const FIELDS = "id, kind, approver, status, event_id, registration_id, category_label, requested_by, requested_by_name, old_player_id, old_player_name, new_player_name, new_player_code, created_at";
         const [incoming, outgoing] = await Promise.all([
             supabaseAdmin.from("registration_requests").select(FIELDS).eq("new_player_id", me).eq("approver", "partner").eq("status", "pending").order("created_at", { ascending: false }),
             supabaseAdmin.from("registration_requests").select(FIELDS).eq("requested_by", me).eq("status", "pending").order("created_at", { ascending: false }),
@@ -222,7 +276,11 @@ export const listMyRequests = async (req, res) => {
             if (error) throw error;
             (data || []).forEach((e) => names.set(String(e.id), e.name));
         }
-        const withEvent = (r) => ({ ...r, eventName: names.get(String(r.event_id)) || "Event" });
+        const withEvent = ({ old_player_id, ...r }) => ({
+            ...r,
+            singles: isSinglesOffer({ ...r, old_player_id }),
+            eventName: names.get(String(r.event_id)) || "Event",
+        });
         res.json({ success: true, incoming: (incoming.data || []).map(withEvent), outgoing: (outgoing.data || []).map(withEvent) });
     } catch (err) {
         fail(res, err, "LIST MY REQUESTS");
@@ -236,6 +294,7 @@ export const acceptRequest = async (req, res) => {
     try {
         const request = await loadPending(req, res, askedOfMe(req));
         if (!request) return;
+        if (isSinglesOffer(request)) return await passToAdmin(req, res, request);
         await settle(req, res, request, "ACCEPT REQUEST");
     } catch (err) {
         fail(res, err, "ACCEPT REQUEST");
@@ -248,7 +307,9 @@ export const declineRequest = async (req, res) => {
         if (!request) return;
         if (!(await close(request, "declined", req.user.id))) return refuse(res, 409, "ALREADY_DECIDED", "This request was already answered.");
         await tellRequester(request, "Your request was declined",
-            `${request.new_player_name} declined to join your entry: ${describe(request)}. Your team is unchanged.`, "warning");
+            isSinglesOffer(request)
+                ? `${request.new_player_name} declined your entry: ${describe(request)}. Your entry is unchanged.`
+                : `${request.new_player_name} declined to join your entry: ${describe(request)}. Your team is unchanged.`, "warning");
         res.json({ success: true });
     } catch (err) {
         fail(res, err, "DECLINE REQUEST");
@@ -338,9 +399,6 @@ export const adminCancelEntry = async (req, res) => {
             reason,
             by: "admin",
         });
-        // Anything the player had asked about this entry is moot now.
-        const pending = await pendingRequestOf(reg.id);
-        if (pending) await close(pending, "withdrawn", req.user.id, "Entry cancelled by the organiser");
         res.json({ success: true, message: "Entry cancelled", ...result });
     } catch (err) {
         fail(res, err, "ADMIN CANCEL");

@@ -5,6 +5,7 @@ import { calculateAge, resolveAge } from "../utils/age.js";
 import { invalidateDashboardCache } from "../utils/dashboardCache.js";
 import { normalizeGender } from "../utils/playerProfileFields.js";
 import { withEnteredSports } from "../utils/sportScope.js";
+import { sortBySearchRank } from "../utils/searchRank.js";
 
 // Strip PostgREST filter-syntax chars and the % wildcard (it would match every
 // row). "_" is kept: as a LIKE wildcard it still matches a literal underscore,
@@ -115,6 +116,46 @@ export const parsePlayerListQuery = (query = {}) => {
     };
 };
 
+/** What a search result is ranked on; the full row is read for one page only. */
+export const SEARCH_RANK_COLUMNS = "id, first_name, last_name, name, player_id";
+
+/**
+ * One page of search results, name matches first. The database cannot order by
+ * "how well did it match", and sorting one page would leave the right person on
+ * page 7 — so every match is read (light columns), ranked, then paged.
+ *
+ * `matching(columns)` must return a fresh, filtered query selecting them.
+ * Answers the same { data, count, error } shape as the plain paged query.
+ */
+export const rankedSearchPage = async ({ matching, columns, search, page, limit }) => {
+    const CHUNK = 1000;
+    const found = [];
+    for (let from = 0; ; from += CHUNK) {
+        const { data, error } = await matching(SEARCH_RANK_COLUMNS)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: true })
+            .range(from, from + CHUNK - 1);
+        if (error) return { data: null, count: null, error };
+        found.push(...(data || []));
+        if (!data || data.length < CHUNK) break;
+    }
+
+    const ranked = sortBySearchRank(found, search);
+    const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+    const limitNum = Math.max(parseInt(limit, 10) || 20, 1);
+    const ids = ranked.slice((pageNum - 1) * limitNum, pageNum * limitNum).map((p) => p.id);
+
+    const rows = [];
+    for (let i = 0; i < ids.length; i += 200) {
+        const { data, error } = await supabaseAdmin.from("users").select(columns).in("id", ids.slice(i, i + 200));
+        if (error) return { data: null, count: null, error };
+        rows.push(...(data || []));
+    }
+    const order = new Map(ids.map((id, i) => [id, i]));
+    rows.sort((a, b) => order.get(a.id) - order.get(b.id));
+    return { data: rows, count: found.length, error: null };
+};
+
 // GET /api/admin/players
 export const listPlayers = async (req, res) => {
     try {
@@ -139,22 +180,29 @@ export const listPlayers = async (req, res) => {
             return q;
         };
 
-        let query = supabaseAdmin.from("users").select(columns, { count: "exact" }).eq("role", "player");
-        if (rowFilter) query = query.or(rowFilter);
-        query = query.order("created_at", { ascending: false });
-
-        if (page && limit) {
-            const pageNum = parseInt(page, 10);
-            const limitNum = parseInt(limit, 10);
-            const from = (pageNum - 1) * limitNum;
-            const to = from + limitNum - 1;
-            query = query.range(from, to);
-        }
+        const matching = (select, options) => {
+            let q = supabaseAdmin.from("users").select(select, options).eq("role", "player");
+            if (rowFilter) q = q.or(rowFilter);
+            return q;
+        };
+        const rows = () => {
+            // A search is ordered by how well the name matches (page or not:
+            // the export must read in the order the screen does).
+            if (searchFilter && page && limit) {
+                return rankedSearchPage({ matching, columns, search: req.query.search, page, limit });
+            }
+            let query = matching(columns, { count: "exact" }).order("created_at", { ascending: false });
+            if (page && limit) {
+                const from = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+                query = query.range(from, from + parseInt(limit, 10) - 1);
+            }
+            return query;
+        };
 
         // head: true asks PostgREST for the count alone — the matching rows are
         // never serialised or sent, so these stay cheap as the table grows.
         const [rowsRes, verifiedRes, rejectedRes, totalRes] = await Promise.all([
-            query,
+            rows(),
             withCounts ? scoped({ count: "exact", head: true }).eq("verification", "verified") : null,
             withCounts ? scoped({ count: "exact", head: true }).in("verification", ["rejected", "failed"]) : null,
             // With a filter the row count is that segment's size, not the total.

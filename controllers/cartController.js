@@ -16,6 +16,7 @@ import { acceptsManual, acceptsRazorpay } from "../utils/paymentGateway.js";
 import { allocateAmount, badRequestBody, categoryLabel, findEventCategory, normalizeEventCategories } from "../utils/registrationRules.js";
 import { categoryClosedReason } from "../utils/registrationWindow.js";
 import { afterEntriesRecorded } from "../utils/entriesRecorded.js";
+import { assertRulesAccepted, recordRulesAcceptance, rulesToAccept } from "../utils/rulesAcceptance.js";
 import {
     buildRegistrationRows, dispatchRegistrationSideEffects, invalidateDashboardsFor, validateRequestForUser,
 } from "./paymentController.js";
@@ -133,6 +134,7 @@ const readCart = async (userId) => {
             startDate: event.start_date || null,
             online: acceptsRazorpay(event.payment_gateway),
             qr: acceptsManual(event.payment_gateway),
+            rules: rulesToAccept(event),
             upiId: acceptsManual(event.payment_gateway) ? event.upi_id || null : null,
             qrImage: acceptsManual(event.payment_gateway) ? event.payment_qr_image || null : null,
             items: checked.map((r) => ({
@@ -238,7 +240,7 @@ const razorpayClient = () => {
 };
 
 /**
- * POST /api/cart/checkout  { itemIds }
+ * POST /api/cart/checkout  { itemIds, amount, acceptedRules?: { [eventId]: text } }
  * Prices and re-checks the chosen items, then opens one Razorpay order.
  */
 export const createCartOrder = async (req, res) => {
@@ -252,6 +254,7 @@ export const createCartOrder = async (req, res) => {
         }
 
         const priced = [];
+        const accepted = [];
         for (const [eventId, list] of groupByEvent(items)) {
             const event = await loadEvent(eventId);
             if (!event) return refuse(res, 409, "CART_CHANGED", "A tournament in your cart is no longer available.");
@@ -262,6 +265,9 @@ export const createCartOrder = async (req, res) => {
             const bad = checked.find((r) => !r.ok);
             if (bad) return refuse(res, 409, bad.code || "NOT_ALLOWED", `${event.name}: ${bad.reason}`);
             const { fee, groups } = await validateRequestForUser(event, userId, { entries: list.map(entryOf) });
+            const rules = req.body?.acceptedRules?.[String(event.id)];
+            assertRulesAccepted(event, rules);
+            accepted.push({ event, rules });
             priced.push({ eventId: event.id, eventName: event.name, fee, groups });
         }
 
@@ -271,6 +277,8 @@ export const createCartOrder = async (req, res) => {
         if (amount !== undefined && Math.round(Number(amount) * 100) !== Math.round(total * 100)) {
             return refuse(res, 409, "AMOUNT_CHANGED", "The amount has changed. Refresh your cart and try again.");
         }
+
+        for (const { event, rules } of accepted) await recordRulesAcceptance(event, userId, rules);
 
         const { data: checkout, error } = await supabaseAdmin
             .from("cart_checkouts")

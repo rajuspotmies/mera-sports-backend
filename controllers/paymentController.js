@@ -15,6 +15,7 @@ import { completeCartCheckout } from "./cartController.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { acceptsManual, acceptsRazorpay } from "../utils/paymentGateway.js";
 import { assertCommunityAllowed } from "../utils/communityRestriction.js";
+import { assertRulesAccepted, recordRulesAcceptance, rulesToAccept } from "../utils/rulesAcceptance.js";
 import {
     allocateAmount,
     badRequestBody,
@@ -405,6 +406,8 @@ export const validateRegistration = async (req, res) => {
         res.json({
             success: true,
             fee,
+            // The rules to be accepted before paying; null when none.
+            rules: rulesToAccept(event),
             entries: groups.map((g) => ({ teamId: g.teamId, categoryIds: g.categories.map((c) => String(c.id)), fee: g.fee })),
         });
     } catch (err) {
@@ -440,6 +443,7 @@ export const createRazorpayOrder = async (req, res) => {
         // client-sent amount is only compared so a stale or tampered UI fails
         // loudly instead of mischarging.
         const { fee, groups } = await validateRequestForUser(event, userId, req.body);
+        assertRulesAccepted(event, req.body.acceptedRules);
         if (amount !== undefined && Math.round(Number(amount) * 100) !== Math.round(fee * 100)) {
             return res.status(400).json({ message: "Amount mismatch — please refresh the page and try again" });
         }
@@ -454,6 +458,8 @@ export const createRazorpayOrder = async (req, res) => {
                 code: "ZERO_AMOUNT_ORDER",
             });
         }
+
+        await recordRulesAcceptance(event, userId, req.body.acceptedRules);
 
         const razorpay = getRazorpayInstance();
         const order = await razorpay.orders.create({
@@ -896,6 +902,14 @@ export const submitManualPayment = async (req, res) => {
         // every QR payment can be told apart on the admin screens.
         const reference = String(transactionId || "").trim() || newQrReference();
 
+        // Not required here: the player may have paid already. Recorded before
+        // the entry so it is dated before it.
+        try {
+            await recordRulesAcceptance(eventForEligibility, userId, req.body.acceptedRules);
+        } catch (rulesErr) {
+            console.error("Could not record rules acceptance:", rulesErr);
+        }
+
         // 1. Create Transaction
         const { data: transaction, error: txError } = await supabaseAdmin.from("transactions").insert({
             // Sent from the cart: only used to tag the line for the admin.
@@ -987,6 +1001,7 @@ export const registerFree = async (req, res) => {
         let groups;
         try {
             ({ fee, groups } = await validateRequestForUser(event, userId, req.body));
+            assertRulesAccepted(event, req.body.acceptedRules);
         } catch (eligErr) {
             // A known rule failure (400 today; any 4xx later) is the player's to fix, not a server error.
             if (eligErr.statusCode >= 400 && eligErr.statusCode < 500) return res.status(eligErr.statusCode).json(badRequestBody(eligErr));
@@ -1007,6 +1022,8 @@ export const registerFree = async (req, res) => {
             documentUrl = await uploadBase64(document, "event-documents", "user-docs");
             if (!documentUrl) return res.status(500).json({ message: "Failed to upload document" });
         }
+
+        await recordRulesAcceptance(event, userId, req.body.acceptedRules);
 
         // transactions.payment_mode is kept to the values already in use
         // ("manual" / "razorpay"); the FREE_ prefix marks this as a no-payment

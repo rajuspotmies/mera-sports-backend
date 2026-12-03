@@ -2,7 +2,7 @@ import { supabaseAdmin } from "../config/supabaseClient.js";
 import { getManageableEventIds } from "../middleware/eventAccess.js";
 import { withoutPassword } from "../utils/userSanitize.js";
 import { getAnalyticsDashboard } from "./analyticsController.js";
-import { getPlayerDetails, listPlayers, parsePlayerListQuery, updatePlayerProfile } from "./adminPlayerController.js";
+import { getPlayerDetails, listPlayers, parsePlayerListQuery, rankedSearchPage, updatePlayerProfile } from "./adminPlayerController.js";
 
 // --------------------------------------------------------------------------
 // Players and analytics for an admin
@@ -41,17 +41,27 @@ export const listPlayersForRole = async (req, res) => {
             return q;
         };
 
-        let query = inMyEvents(columns, { count: "exact" });
-        if (rowFilter) query = query.or(rowFilter);
-        query = query.order("created_at", { ascending: false });
-
-        if (page && limit) {
-            const from = (parseInt(page, 10) - 1) * parseInt(limit, 10);
-            query = query.range(from, from + parseInt(limit, 10) - 1);
-        }
+        const matching = (select, options) => {
+            let q = inMyEvents(select, options);
+            if (rowFilter) q = q.or(rowFilter);
+            return q;
+        };
+        const rows = async () => {
+            if (searchFilter && page && limit) {
+                // The page is read back by id, which are already limited to
+                // this admin's players.
+                return rankedSearchPage({ matching, columns, search: req.query.search, page, limit });
+            }
+            let query = matching(columns, { count: "exact" }).order("created_at", { ascending: false });
+            if (page && limit) {
+                const from = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+                query = query.range(from, from + parseInt(limit, 10) - 1);
+            }
+            return query;
+        };
 
         const [rowsRes, verifiedRes, rejectedRes, totalRes] = await Promise.all([
-            query,
+            rows(),
             withCounts ? scoped({ count: "exact", head: true }).eq("verification", "verified") : null,
             withCounts ? scoped({ count: "exact", head: true }).in("verification", ["rejected", "failed"]) : null,
             withCounts && rowFilter !== searchFilter ? scoped({ count: "exact", head: true }) : null,

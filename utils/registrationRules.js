@@ -771,7 +771,9 @@ export const validateRegistrationEntries = async ({ event, userId, payingUser, e
             if (!r.cat.openings) continue;
             if (countCategoryEntries(activeEntries, r.cat) >= r.cat.openings) {
                 throw badRequest(
-                    `"${categoryLabel(r.cat)}" is full: all ${r.cat.openings} places are taken.`,
+                    Number(r.cat.openings) === 1
+                        ? `"${categoryLabel(r.cat)}" is full: the only place is taken.`
+                        : `"${categoryLabel(r.cat)}" is full: all ${r.cat.openings} places are taken.`,
                     "CATEGORY_FULL", { categoryId: String(r.cat.id) }
                 );
             }

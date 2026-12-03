@@ -475,8 +475,12 @@ export const getTransactions = async (req, res) => {
 
         // A page can end part-way through a payment: fetch the rest of each
         // payment on this page so its line shows the full amount/categories.
+        // Not needed when this response already holds every row: the admin
+        // page asks for all of them, and re-reading each payment added one
+        // query per 100 payments, any of which could fail the whole list.
         let allRows = rows || [];
-        if (page && limit) {
+        const holdsEverything = parseInt(page, 10) === 1 && typeof count === "number" && allRows.length >= count;
+        if (page && limit && !holdsEverything) {
             const txIds = [...new Set(allRows.map((r) => r.transaction_id).filter(Boolean))];
             for (let i = 0; i < txIds.length; i += 100) {
                 const { data: siblings, error: sibErr } = await supabaseAdmin

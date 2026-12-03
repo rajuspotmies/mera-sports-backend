@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { createNotification } from "../services/notificationService.js";
 import { invalidateDashboardForRegistration } from "../utils/dashboardCache.js";
+import { closePendingRequest } from "../utils/pendingRequests.js";
 import { badRequestBody, isUuid } from "../utils/registrationRules.js";
 import { assertCanReplace, assertCanReplaceInTeam, playerSummary } from "../utils/registrationReplace.js";
 import { autoTeamName, isAutoTeamName } from "./teamController.js";
@@ -91,7 +92,7 @@ const changedBy = (req) => ({
     changed_by_name: req.user?.name || req.user?.email || null,
 });
 
-export async function replaceSingles({ req, res, reg, event, newUser, reason, dryRun }) {
+export async function replaceSingles({ req, res, reg, event, newUser, reason, dryRun, requested = false }) {
     const { data: oldUser, error: oldError } = await supabaseAdmin.from("users").select(USER_FIELDS).eq("id", reg.player_id).maybeSingle();
     if (oldError) throw oldError;
 
@@ -147,6 +148,10 @@ export async function replaceSingles({ req, res, reg, event, newUser, reason, dr
         return entryChanged(res);
     }
 
+    await closePendingRequest(reg, {
+        actorId: req.user?.id, note: "The organiser replaced the player",
+        tell: "The organiser changed this entry, so your earlier request no longer applies:",
+    });
     await Promise.allSettled([
         invalidateDashboardForRegistration({ userId: reg.player_id }),
         invalidateDashboardForRegistration({ userId: newUser.id }),
@@ -156,15 +161,19 @@ export async function replaceSingles({ req, res, reg, event, newUser, reason, dr
         createNotification(
             newUser.id,
             "You have been entered in an event",
-            `The organiser entered you in ${eventName} (${label}) in place of ${summary.from?.name || "another player"}. Registration number: ${reg.registration_no}.`,
+            requested
+                ? `${summary.from?.name || "A player"} gave you their entry in ${eventName} (${label}) and the organiser approved it. Registration number: ${reg.registration_no}.`
+                : `The organiser entered you in ${eventName} (${label}) in place of ${summary.from?.name || "another player"}. Registration number: ${reg.registration_no}.`,
             "success",
             "/dashboard?tab=events"
         ),
         createNotification(
             reg.player_id,
             "Your entry was given to another player",
-            `Your entry in ${eventName} (${label}, registration number ${reg.registration_no}) was replaced by ${summary.to.name} at the organiser's request.`,
-            "warning",
+            requested
+                ? `The organiser approved your request: your entry in ${eventName} (${label}, registration number ${reg.registration_no}) now belongs to ${summary.to.name}.`
+                : `Your entry in ${eventName} (${label}, registration number ${reg.registration_no}) was replaced by ${summary.to.name} by the organiser.`,
+            requested ? "success" : "warning",
             "/dashboard?tab=events"
         ),
     ]);
@@ -270,6 +279,15 @@ export async function replaceInTeam({ req, res, reg, event, newUser, reason, dry
         return entryChanged(res);
     }
 
+    // The captain's own request is closed before this runs, so only an admin's
+    // direct change finds one still waiting.
+    if (!byPlayer) {
+        await closePendingRequest(reg, {
+            actorId: req.user?.id, note: "The organiser replaced a player",
+            tell: "The organiser changed this entry, so your earlier request no longer applies:",
+        });
+    }
+
     // Everyone whose dashboard shows this entry: the payer (old and new), the
     // team (new roster, matched on members[].id) and the two players swapped.
     await Promise.allSettled([
@@ -311,6 +329,16 @@ export async function replaceInTeam({ req, res, reg, event, newUser, reason, dry
             `${summary.from.name} was replaced by ${summary.to.name} in "${teamName}" for ${eventName} (${label}).`,
             "info",
             "/dashboard?tab=events"
+        ));
+    }
+    // A captain's change needs no approval, so the organiser is told of it.
+    if (byPlayer && event.assigned_to) {
+        notices.push(createNotification(
+            event.assigned_to,
+            "A team entry changed",
+            `${summary.from.name} was replaced by ${summary.to.name} in "${teamName}": ${eventName} (${label}), registration number ${reg.registration_no}.`,
+            "info",
+            `/events/${reg.event_id}?tab=registrations`
         ));
     }
     await Promise.allSettled(notices);

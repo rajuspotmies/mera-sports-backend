@@ -8,6 +8,7 @@
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { createNotification } from "../services/notificationService.js";
 import { invalidateDashboardForRegistration } from "./dashboardCache.js";
+import { closePendingRequest } from "./pendingRequests.js";
 import { loadEntryContext } from "./registrationReplace.js";
 
 const memberList = (team) => {
@@ -29,9 +30,10 @@ const httpError = (message, code, statusCode) => Object.assign(new Error(message
  * @param {string|null} args.actorName
  * @param {string} args.reason
  * @param {"player"|"admin"} args.by  an admin is not held to the player's last date
+ * @param {boolean} [args.requested]  an admin approving what the player asked for
  * @returns {Promise<{ registrationNo: string, category: string }>}
  */
-export const cancelEntry = async ({ reg, event, team = null, actorId, actorName = null, reason, by }) => {
+export const cancelEntry = async ({ reg, event, team = null, actorId, actorName = null, reason, by, requested = false }) => {
     const { cat, label } = await loadEntryContext({
         reg, event, action: by === "admin" ? "admin-cancel" : "cancel",
     });
@@ -71,6 +73,8 @@ export const cancelEntry = async ({ reg, event, team = null, actorId, actorName 
         throw httpError("This entry changed a moment ago. Reload and try again.", "ENTRY_CHANGED", 409);
     }
 
+    await closePendingRequest(reg, { actorId, note: "The entry was cancelled" });
+
     const memberIds = memberList(team).map((m) => m?.id).filter(Boolean).map(String);
     await Promise.allSettled([
         invalidateDashboardForRegistration({ userId: reg.player_id, teamId: reg.team_id }),
@@ -84,7 +88,9 @@ export const cancelEntry = async ({ reg, event, team = null, actorId, actorName 
         createNotification(
             reg.player_id,
             "Entry cancelled",
-            `Your entry ${what}, registration number ${reg.registration_no}, was cancelled${by === "admin" ? " by the organiser" : ""}. Any refund is decided by the organiser under the refund policy.`,
+            requested
+                ? `The organiser approved your request: your entry ${what}, registration number ${reg.registration_no}, is cancelled. Any refund is decided by the organiser under the refund policy.`
+                : `Your entry ${what}, registration number ${reg.registration_no}, was cancelled${by === "admin" ? " by the organiser" : ""}. Any refund is decided by the organiser under the refund policy.`,
             "warning",
             "/dashboard?tab=events"
         ),

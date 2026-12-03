@@ -12,6 +12,7 @@ import { createNotification } from "../services/notificationService.js";
 import { cancelEntry } from "../utils/entryCancel.js";
 import { assertCanReplace } from "../utils/registrationReplace.js";
 import { badRequestBody } from "../utils/registrationRules.js";
+import { assertRulesAccepted, recordRulesAcceptance, rulesToAccept } from "../utils/rulesAcceptance.js";
 import { findPlayer, replaceInTeam, replaceSingles } from "./registrationChangeController.js";
 
 export const nameOf = (u) => `${u?.first_name || ""} ${u?.last_name || ""}`.trim() || "A player";
@@ -271,17 +272,24 @@ export const listMyRequests = async (req, res) => {
         const rows = [...(incoming.data || []), ...(outgoing.data || [])];
         const eventIds = [...new Set(rows.map((r) => r.event_id).filter(Boolean))];
         const names = new Map();
+        const rules = new Map();
         if (eventIds.length > 0) {
-            const { data, error } = await supabaseAdmin.from("events").select("id, name").in("id", eventIds);
+            // "*": works before the rules column exists.
+            const { data, error } = await supabaseAdmin.from("events").select("*").in("id", eventIds);
             if (error) throw error;
-            (data || []).forEach((e) => names.set(String(e.id), e.name));
+            (data || []).forEach((e) => {
+                names.set(String(e.id), e.name);
+                rules.set(String(e.id), rulesToAccept(e));
+            });
         }
         const withEvent = ({ old_player_id, ...r }) => ({
             ...r,
             singles: isSinglesOffer({ ...r, old_player_id }),
             eventName: names.get(String(r.event_id)) || "Event",
         });
-        res.json({ success: true, incoming: (incoming.data || []).map(withEvent), outgoing: (outgoing.data || []).map(withEvent) });
+        // Whoever is asked to join also accepts the event's rules.
+        const toAnswer = (r) => ({ ...withEvent(r), rules: rules.get(String(r.event_id)) || null });
+        res.json({ success: true, incoming: (incoming.data || []).map(toAnswer), outgoing: (outgoing.data || []).map(withEvent) });
     } catch (err) {
         fail(res, err, "LIST MY REQUESTS");
     }
@@ -294,6 +302,10 @@ export const acceptRequest = async (req, res) => {
     try {
         const request = await loadPending(req, res, askedOfMe(req));
         if (!request) return;
+        const { data: event, error } = await supabaseAdmin.from("events").select("*").eq("id", request.event_id).maybeSingle();
+        if (error) throw error;
+        assertRulesAccepted(event, req.body?.acceptedRules);
+        await recordRulesAcceptance(event, req.user.id, req.body?.acceptedRules, { registrationId: request.registration_id });
         if (isSinglesOffer(request)) return await passToAdmin(req, res, request);
         await settle(req, res, request, "ACCEPT REQUEST");
     } catch (err) {

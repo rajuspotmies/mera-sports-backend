@@ -77,6 +77,8 @@ const EVENT_EDITABLE_FIELDS = [
     // Count age groups in the event's year instead of the registration year (registrationRules.eventAgeYear).
     "age_by_event_year",
     "cancellation_last_date",
+    // Players must accept rules_and_regulations to register (utils/rulesAcceptance.js).
+    "rules_acceptance_required",
 ];
 // Who runs an event and its lifecycle status are the superadmin's call.
 const SUPERADMIN_ONLY_EVENT_FIELDS = ["assigned_admin_ids", "assigned_to", "status"];
@@ -352,6 +354,7 @@ export const getEventDetails = async (req, res) => {
         // Events from before the column existed read as "off".
         eventData.single_category_only = eventData.single_category_only === true;
         eventData.age_by_event_year = eventData.age_by_event_year === true;
+        eventData.rules_acceptance_required = eventData.rules_acceptance_required === true;
         if (dayOrNull(eventData.cancellation_last_date)) eventData.cancellation_last_date = dayOrNull(eventData.cancellation_last_date);
         else delete eventData.cancellation_last_date;
         eventData.allowed_institute_names = normalizeInstituteNames(eventData.allowed_institute_names);
@@ -470,6 +473,8 @@ export const createEvent = async (req, res) => {
         }
         if (dayOrNull(pickedFields.cancellation_last_date)) pickedFields.cancellation_last_date = dayOrNull(pickedFields.cancellation_last_date);
         else delete pickedFields.cancellation_last_date;
+        if (pickedFields.rules_acceptance_required === true) pickedFields.rules_acceptance_required = true;
+        else delete pickedFields.rules_acceptance_required;
         const communityError = await applyCommunityRestriction(pickedFields);
         if (communityError) return res.status(400).json({ message: communityError });
 
@@ -724,6 +729,9 @@ export const updateEvent = async (req, res) => {
         }
         if (updates.hasOwnProperty('age_by_event_year')) {
             updates.age_by_event_year = updates.age_by_event_year === true;
+        }
+        if (updates.hasOwnProperty('rules_acceptance_required')) {
+            updates.rules_acceptance_required = updates.rules_acceptance_required === true;
         }
         if (updates.hasOwnProperty('cancellation_last_date')) {
             updates.cancellation_last_date = dayOrNull(updates.cancellation_last_date);

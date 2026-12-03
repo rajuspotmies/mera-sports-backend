@@ -416,6 +416,32 @@ const groupRowsByPayment = (rows) => {
     });
 };
 
+/**
+ * Mark the lines paid through the cart: `cart.total` is the whole online payment
+ * (it can cover other tournaments too); a QR payment from the cart covers only
+ * its own tournament, so it has no total. Only a label: never fails the list.
+ */
+const tagCartPayments = async (lines) => {
+    const txOf = (line) => (Array.isArray(line.transactions) ? line.transactions[0] : line.transactions) || {};
+    const online = [...new Set(lines.filter((l) => txOf(l).payment_mode === "razorpay").map((l) => txOf(l).order_id).filter(Boolean))];
+    const totals = new Map();
+    try {
+        for (let i = 0; i < online.length; i += 100) {
+            const { data, error } = await supabaseAdmin
+                .from("cart_checkouts").select("order_id, amount").in("order_id", online.slice(i, i + 100));
+            if (error) throw error;
+            (data || []).forEach((c) => totals.set(c.order_id, Number(c.amount)));
+        }
+    } catch (err) {
+        console.warn("Cart payment tags unavailable:", err?.message || err);
+    }
+    return lines.map((line) => {
+        const orderId = String(txOf(line).order_id || "");
+        if (orderId.startsWith("MANUAL_CART_")) return { ...line, cart: { total: null } };
+        return totals.has(orderId) ? { ...line, cart: { total: totals.get(orderId) } } : line;
+    });
+};
+
 export const getTransactions = async (req, res) => {
     try {
         const { eventId, page, limit } = req.query;
@@ -470,7 +496,7 @@ export const getTransactions = async (req, res) => {
         // many of those this response covers, for "loaded N of M" notices.
         res.json({
             success: true,
-            transactions: groupRowsByPayment(allRows),
+            transactions: await tagCartPayments(groupRowsByPayment(allRows)),
             total_count: count,
             row_count: (rows || []).length,
         });

@@ -833,6 +833,10 @@ export const razorpayWebhook = async (req, res) => {
     }
 };
 
+// Letters and digits that are not mistaken for one another when read out.
+const REFERENCE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const newQrReference = () => `QR-${Array.from({ length: 8 }, () => REFERENCE_ALPHABET[crypto.randomInt(REFERENCE_ALPHABET.length)]).join("")}`;
+
 // POST /api/payment/submit-manual-payment
 export const submitManualPayment = async (req, res) => {
     try {
@@ -888,10 +892,15 @@ export const submitManualPayment = async (req, res) => {
 
         const documentUrl = await uploadBase64(document, "event-documents", "user-docs");
 
+        // The player's own UPI reference when typed; otherwise one is made, so
+        // every QR payment can be told apart on the admin screens.
+        const reference = String(transactionId || "").trim() || newQrReference();
+
         // 1. Create Transaction
         const { data: transaction, error: txError } = await supabaseAdmin.from("transactions").insert({
-            order_id: `MANUAL_${Date.now()}`,
-            manual_transaction_id: transactionId || null,
+            // Sent from the cart: only used to tag the line for the admin.
+            order_id: `${req.body.source === "cart" ? "MANUAL_CART" : "MANUAL"}_${Date.now()}`,
+            manual_transaction_id: reference,
             payment_mode: "manual",
             screenshot_url: screenshotUrl,
             amount: fee,
@@ -912,7 +921,7 @@ export const submitManualPayment = async (req, res) => {
             groups,
             rowFields: {
                 screenshot_url: screenshotUrl,
-                manual_transaction_id: transactionId || null,
+                manual_transaction_id: reference,
                 document_url: documentUrl,
                 status: "pending_verification",
             },
@@ -925,12 +934,12 @@ export const submitManualPayment = async (req, res) => {
             registrationNo,
             amount: fee,
             groups,
-            paymentId: transactionId || null,
+            paymentId: reference,
             paymentMode: "manual",
             status: "Pending Verification",
         });
 
-        res.json({ success: true, message: "Payment submitted", transactionId: transaction.id, registrationNo });
+        res.json({ success: true, message: "Payment submitted", transactionId: transaction.id, registrationNo, reference });
 
     } catch (err) {
         console.error("Manual Payment Error:", err);

@@ -187,16 +187,32 @@ export const addToCart = async (req, res) => {
             .map((e) => ({ event_id: event.id, category_id: String(e?.categoryId ?? "").trim(), team_id: e?.teamId ? String(e.teamId) : null }))
             .filter((e) => e.category_id);
         const fresh = wanted.filter((w) => !mine.some((m) => String(m.category_id) === w.category_id));
-        if (fresh.length === 0) return res.json({ success: true, added: 0, count: current.length });
+        // A category already in the cart, now with another partner or team,
+        // takes the new one (it keeps its place in the order).
+        const changed = [];
+        const proposed = mine.map((m) => {
+            const w = wanted.find((x) => x.category_id === String(m.category_id));
+            if (!w || String(w.team_id || "") === String(m.team_id || "")) return m;
+            const item = { ...m, team_id: w.team_id };
+            changed.push(item);
+            return item;
+        });
+        if (fresh.length === 0 && changed.length === 0) return res.json({ success: true, added: 0, updated: 0, count: current.length });
         if (current.length + fresh.length > MAX_ITEMS) return refuse(res, 400, "CART_FULL", `A cart holds at most ${MAX_ITEMS} entries.`);
 
-        const checked = await checkEventItems(event, userId, [...mine, ...fresh]);
-        const bad = checked.find((r) => fresh.includes(r.item) && !r.ok);
+        const checked = await checkEventItems(event, userId, [...proposed, ...fresh]);
+        const bad = checked.find((r) => (fresh.includes(r.item) || changed.includes(r.item)) && !r.ok);
         if (bad) return refuse(res, 400, bad.code || "NOT_ALLOWED", bad.reason);
 
-        const { error } = await supabaseAdmin.from("cart_items").insert(fresh.map((f) => ({ ...f, user_id: userId })));
-        if (error && error.code !== "23505") throw error;
-        res.json({ success: true, added: fresh.length, count: current.length + fresh.length });
+        if (fresh.length > 0) {
+            const { error } = await supabaseAdmin.from("cart_items").insert(fresh.map((f) => ({ ...f, user_id: userId })));
+            if (error && error.code !== "23505") throw error;
+        }
+        for (const item of changed) {
+            const { error } = await supabaseAdmin.from("cart_items").update({ team_id: item.team_id }).eq("id", item.id).eq("user_id", userId);
+            if (error) throw error;
+        }
+        res.json({ success: true, added: fresh.length, updated: changed.length, count: current.length + fresh.length });
     } catch (err) {
         fail(res, err, "ADD TO CART");
     }
@@ -421,7 +437,7 @@ export const getCartOrderStatus = async (req, res) => {
 export const getMyPayments = async (req, res) => {
     try {
         const { data: transactions, error } = await supabaseAdmin
-            .from("transactions").select("id, amount, payment_mode, payment_id, created_at")
+            .from("transactions").select("id, amount, payment_mode, payment_id, manual_transaction_id, created_at")
             .eq("user_id", req.user.id).order("created_at", { ascending: false }).limit(50);
         if (error) throw error;
         const ids = (transactions || []).map((t) => t.id);
@@ -460,7 +476,10 @@ export const getMyPayments = async (req, res) => {
                 date: t.created_at,
                 amount: Number(t.amount) || 0,
                 mode: t.payment_mode,
-                reference: t.payment_mode === "razorpay" ? t.payment_id : null,
+                // A free entry's internal marker is not a payment reference.
+                reference: t.payment_mode === "razorpay"
+                    ? t.payment_id
+                    : (Number(t.amount) > 0 && t.manual_transaction_id) || null,
                 registrations: [...byRegistration.values()],
             };
         });

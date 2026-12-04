@@ -38,5 +38,9 @@ if (!(await waitReady())) {
 }
 console.log(`✅ PostgREST ready at ${URL}`);
 
+// Open the database connections now, so the first page you load does not wait for them.
+const warm = () => Promise.allSettled(Array.from({ length: 10 }, () => fetch(`${URL}/events?select=id&limit=1`).then((r) => r.text())));
+warm().then(warm);
+
 server = spawn("npx nodemon server.js", { stdio: "inherit", shell: true });
 server.on("exit", (code) => shutdown(code ?? 0));

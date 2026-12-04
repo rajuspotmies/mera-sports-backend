@@ -13,6 +13,7 @@ import { INDIAN_MOBILE_MESSAGE, cleanMobileDigits, normalizeIndianMobile } from 
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { cleanFlatBuildingWing, cleanTshirtSize, normalizeGender } from "../utils/playerProfileFields.js";
 import { getFamily, getFamilyUsers, inSameFamily, leaveFamily, STORED_RELATION } from "../utils/family.js";
+import { loadEntryHistory } from "../utils/entryHistory.js";
 
 /* ================= FAMILY VIEW HELPERS ================= */
 
@@ -215,8 +216,17 @@ export const getPlayerDashboard = async (req, res) => {
         // render (and cache) a family as though it had no members.
         const { familyMembers, familyRegistrations } = await buildFamilyView(userId);
 
+        // Entries the player was replaced on, and who cancelled the cancelled ones.
+        const { replacedEntries, cancelledBy } = await loadEntryHistory(userId, detailedRegistrations);
+        for (const reg of detailedRegistrations) {
+            const label = cancelledBy.get(String(reg.id));
+            if (label) reg.change_label = label;
+        }
+
         const payload = {
             success: true,
+            // Kept apart from `registrations`: the player no longer holds these.
+            replacedEntries,
             // age recomputed from dob so the client never sees a stale value
             player: withResolvedAge(player),
             registrations: detailedRegistrations,

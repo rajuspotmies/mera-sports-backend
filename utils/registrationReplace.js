@@ -37,6 +37,9 @@ import { formatDateIST } from "./dateFormat.js";
 import { categoryClosedReason, istDayKey } from "./registrationWindow.js";
 import { baseCategoryId, isMultiSport } from "./sportScope.js";
 
+/** An entry can be replaced or cancelled only once its payment is verified. */
+const VERIFIED_STATUSES = ["verified", "paid", "confirmed", "approved"];
+
 /** Accounts that can hold a place in a category. */
 const NON_PLAYER_ROLES = new Set(["admin", "superadmin", "institutehead"]);
 
@@ -123,6 +126,13 @@ export const loadEntryContext = async ({ reg, event, action = "replace" }) => {
     const cancelling = adminCancel || action === "cancel";
     if (!isActiveRegistrationStatus(reg.status)) {
         throw conflict(`Only an active entry can be ${cancelling ? "cancelled" : "replaced"}. This one is ${String(reg.status || "inactive")}.`, "ENTRY_NOT_ACTIVE");
+    }
+
+    if (!VERIFIED_STATUSES.includes(String(reg.status || "").toLowerCase())) {
+        throw conflict(
+            `This entry can be ${cancelling ? "cancelled" : "replaced"} only after its payment is verified.`,
+            "PAYMENT_NOT_VERIFIED"
+        );
     }
 
     const entry = singleEntryOf(reg);

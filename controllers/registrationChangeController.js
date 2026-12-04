@@ -4,6 +4,8 @@ import { invalidateDashboardForRegistration } from "../utils/dashboardCache.js";
 import { closePendingRequest } from "../utils/pendingRequests.js";
 import { badRequestBody, isUuid } from "../utils/registrationRules.js";
 import { assertCanReplace, assertCanReplaceInTeam, playerSummary } from "../utils/registrationReplace.js";
+import { sendRegistrationStatusWhatsApp } from "../utils/whatsapp.js";
+import { pendingRequestOf } from "./registrationRequestController.js";
 import { autoTeamName, isAutoTeamName } from "./teamController.js";
 
 const USER_FIELDS = "id, player_id, first_name, last_name, gender, dob, age, mobile, role";
@@ -32,6 +34,15 @@ export const findPlayer = async (key) => {
 };
 
 const nameOf = (u) => `${u?.first_name || ""} ${u?.last_name || ""}`.trim() || "A player";
+
+/**
+ * WhatsApp to one player about a replacement, on the approved
+ * `registration_status` template. Not awaited: the swap is already saved.
+ */
+const tellOnWhatsApp = (user, registrationNo, eventName, status) => {
+    if (!user?.mobile) return;
+    void sendRegistrationStatusWhatsApp(user.mobile, { playerName: nameOf(user), registrationNo, eventName, status });
+};
 
 const historyUnavailable = (res) => res.status(503).json({
     success: false,
@@ -79,12 +90,24 @@ export const replaceRegistrationPlayer = async (req, res) => {
         if (eventError) throw eventError;
         if (!event) return res.status(404).json({ success: false, message: "Event not found" });
 
+        // The admin's check also says when the player has asked for something.
+        const warning = dryRun ? requestWarning(await pendingRequestOf(reg.id)) : null;
+
         return reg.team_id
-            ? await replaceInTeam({ req, res, reg, event, newUser, reason, dryRun })
-            : await replaceSingles({ req, res, reg, event, newUser, reason, dryRun });
+            ? await replaceInTeam({ req, res, reg, event, newUser, reason, dryRun, warning })
+            : await replaceSingles({ req, res, reg, event, newUser, reason, dryRun, warning });
     } catch (err) {
         fail(res, err);
     }
+};
+
+const requestWarning = (r) => {
+    if (!r) return null;
+    const asked = r.kind === "cancel"
+        ? "to cancel this entry"
+        : `to replace ${r.old_player_name || "a player"} with ${r.new_player_name} (${r.new_player_code})`;
+    const stage = r.approver === "admin" ? "It is waiting for your approval." : `${r.new_player_name} has not accepted yet.`;
+    return `${r.requested_by_name} has already asked ${asked}. ${stage} If you replace the player here, that request is closed.`;
 };
 
 const changedBy = (req) => ({
@@ -92,7 +115,7 @@ const changedBy = (req) => ({
     changed_by_name: req.user?.name || req.user?.email || null,
 });
 
-export async function replaceSingles({ req, res, reg, event, newUser, reason, dryRun, requested = false }) {
+export async function replaceSingles({ req, res, reg, event, newUser, reason, dryRun, requested = false, warning = null }) {
     const { data: oldUser, error: oldError } = await supabaseAdmin.from("users").select(USER_FIELDS).eq("id", reg.player_id).maybeSingle();
     if (oldError) throw oldError;
 
@@ -105,7 +128,7 @@ export async function replaceSingles({ req, res, reg, event, newUser, reason, dr
         from: oldUser ? playerSummary(oldUser) : null,
         to: playerSummary(newUser),
     };
-    if (dryRun) return res.json({ success: true, dryRun: true, ...summary });
+    if (dryRun) return res.json({ success: true, dryRun: true, ...summary, ...(warning ? { warning } : {}) });
 
     // The history row goes first: a swap with no record is worse than no swap.
     const { data: change, error: changeError } = await supabaseAdmin
@@ -178,6 +201,12 @@ export async function replaceSingles({ req, res, reg, event, newUser, reason, dr
         ),
     ]);
 
+    const how = requested ? "at your request" : "by the organiser";
+    tellOnWhatsApp(oldUser, reg.registration_no, eventName,
+        `Replaced ${how}. Your place in ${label} now belongs to ${summary.to.name}`);
+    tellOnWhatsApp(newUser, reg.registration_no, eventName,
+        `Added ${requested ? "after the organiser approved" : "by the organiser"}. You now have the place in ${label} in place of ${summary.from?.name || "another player"}`);
+
     return res.json({ success: true, message: "Player replaced", ...summary });
 }
 
@@ -186,7 +215,7 @@ export async function replaceSingles({ req, res, reg, event, newUser, reason, dr
  * entry that uses it (other categories, past events), so it is never edited:
  * this entry is pointed at a COPY of the team with the new player in it.
  */
-export async function replaceInTeam({ req, res, reg, event, newUser, reason, dryRun, byPlayer = false }) {
+export async function replaceInTeam({ req, res, reg, event, newUser, reason, dryRun, byPlayer = false, warning = null }) {
     const [{ data: team, error: teamError }, oldUser] = await Promise.all([
         supabaseAdmin.from("player_teams").select("*").eq("id", reg.team_id).maybeSingle(),
         findPlayer(req.body?.oldPlayerId),
@@ -211,7 +240,7 @@ export async function replaceInTeam({ req, res, reg, event, newUser, reason, dry
     };
     const actor = byPlayer ? "your captain" : "the organiser";
     const Actor = byPlayer ? "Your captain" : "The organiser";
-    if (dryRun) return res.json({ success: true, dryRun: true, ...summary });
+    if (dryRun) return res.json({ success: true, dryRun: true, ...summary, ...(warning ? { warning } : {}) });
 
     const captainId = isCaptain ? newUser.id : team.captain_id;
     const captainName = isCaptain ? nameOf(newUser) : team.captain_name;
@@ -342,6 +371,11 @@ export async function replaceInTeam({ req, res, reg, event, newUser, reason, dry
         ));
     }
     await Promise.allSettled(notices);
+
+    tellOnWhatsApp(oldUser, reg.registration_no, eventName,
+        `Replaced by ${actor}. Your place in "${team.team_name}" (${label}) now belongs to ${summary.to.name}`);
+    tellOnWhatsApp(newUser, reg.registration_no, eventName,
+        `Added by ${actor}. You now have a place in "${teamName}" (${label}) in place of ${summary.from.name}`);
 
     return res.json({ success: true, message: "Player replaced", ...summary });
 }

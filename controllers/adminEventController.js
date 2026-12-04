@@ -9,6 +9,7 @@ import { invalidateMatchesCache } from "../utils/matchesCache.js";
 import { getManageableEventIds } from "../middleware/eventAccess.js";
 import { tallyRegistrationEntries } from "../utils/registrationRules.js";
 import { withRulesAcceptance } from "../utils/rulesAcceptance.js";
+import { withChangeNotes, withPaymentChangeNotes } from "../utils/adminChangeNotes.js";
 
 // Fire-and-forget WhatsApp status update to the registration's player
 const notifyRegistrationStatusWhatsApp = (playerId, eventName, registrationNo, status) => {
@@ -300,7 +301,7 @@ export const getRegistrations = async (req, res) => {
 
             await attachMemberPlayerCodes(registrations);
             const summary = await summarizeRegistrations({ eventIds, eventId, search, category, apartment });
-            return res.json({ success: true, registrations: await withRulesAcceptance(registrations), total_count: matchedIds.length, summary });
+            return res.json({ success: true, registrations: await withChangeNotes(await withRulesAcceptance(registrations)), total_count: matchedIds.length, summary });
         }
 
         let query = applyRegistrationScope(
@@ -322,7 +323,7 @@ export const getRegistrations = async (req, res) => {
         // The summary is for the paged list page only; the event page (no page
         // param) loads every row and does not need it.
         const summary = pageNum ? await summarizeRegistrations({ eventIds, eventId, search, category, apartment }) : undefined;
-        res.json({ success: true, registrations: await withRulesAcceptance(registrations), total_count: count, ...(summary ? { summary } : {}) });
+        res.json({ success: true, registrations: await withChangeNotes(await withRulesAcceptance(registrations)), total_count: count, ...(summary ? { summary } : {}) });
     } catch (err) {
         console.error("ADMIN REGISTRATIONS ERROR:", err);
         res.status(500).json({ message: "Failed to fetch registrations" });
@@ -501,7 +502,7 @@ export const getTransactions = async (req, res) => {
         // many of those this response covers, for "loaded N of M" notices.
         res.json({
             success: true,
-            transactions: await tagCartPayments(groupRowsByPayment(allRows)),
+            transactions: await withPaymentChangeNotes(await tagCartPayments(groupRowsByPayment(allRows))),
             total_count: count,
             row_count: (rows || []).length,
         });

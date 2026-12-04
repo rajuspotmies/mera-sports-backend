@@ -9,6 +9,7 @@ import { supabaseAdmin } from "../config/supabaseClient.js";
 import { createNotification } from "../services/notificationService.js";
 import { invalidateDashboardForRegistration } from "./dashboardCache.js";
 import { closePendingRequest } from "./pendingRequests.js";
+import { sendRegistrationStatusWhatsApp } from "./whatsapp.js";
 import { loadEntryContext } from "./registrationReplace.js";
 
 const memberList = (team) => {
@@ -17,6 +18,33 @@ const memberList = (team) => {
         try { return JSON.parse(team.members); } catch { return []; }
     }
     return [];
+};
+
+/** WhatsApp to the captain and every member: the organiser cancelled their team. */
+const tellTeamOnWhatsApp = async ({ reg, team, eventName, label }) => {
+    try {
+        const members = memberList(team);
+        const ids = [reg.player_id, ...members.map((m) => m?.id)].filter(Boolean).map(String);
+        // A member may be stored by Player ID only.
+        const codes = members.filter((m) => !m?.id && m?.player_id).map((m) => String(m.player_id));
+        const FIELDS = "id, first_name, last_name, mobile";
+        const found = await Promise.all([
+            supabaseAdmin.from("users").select(FIELDS).in("id", [...new Set(ids)]),
+            codes.length ? supabaseAdmin.from("users").select(FIELDS).in("player_id", codes) : { data: [] },
+        ]);
+        const people = new Map(found.flatMap((r) => r.data || []).map((u) => [String(u.id), u]));
+        for (const u of people.values()) {
+            if (!u.mobile) continue;
+            await sendRegistrationStatusWhatsApp(u.mobile, {
+                playerName: `${u.first_name || ""} ${u.last_name || ""}`.trim() || "Player",
+                registrationNo: reg.registration_no,
+                eventName,
+                status: `Cancelled by the organiser. The entry of "${team.team_name}" (${label}) is cancelled`,
+            });
+        }
+    } catch (err) {
+        console.error("Team cancel WhatsApp:", err?.message || err);
+    }
 };
 
 const httpError = (message, code, statusCode) => Object.assign(new Error(message), { code, statusCode });
@@ -109,6 +137,9 @@ export const cancelEntry = async ({ reg, event, team = null, actorId, actorName 
             `/events/${reg.event_id}?tab=transactions`
         )] : []),
     ]);
+
+    // Not awaited: the entry is already cancelled.
+    if (team && by === "admin") void tellTeamOnWhatsApp({ reg, team, eventName, label });
 
     return { registrationNo: reg.registration_no, category: label };
 };

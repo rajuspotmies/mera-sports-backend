@@ -4,6 +4,7 @@ import { invalidateDashboardForRegistration } from "../utils/dashboardCache.js";
 import { closePendingRequest } from "../utils/pendingRequests.js";
 import { badRequestBody, isUuid } from "../utils/registrationRules.js";
 import { assertCanReplace, assertCanReplaceInTeam, playerSummary } from "../utils/registrationReplace.js";
+import { sendRegistrationStatusWhatsApp } from "../utils/whatsapp.js";
 import { pendingRequestOf } from "./registrationRequestController.js";
 import { autoTeamName, isAutoTeamName } from "./teamController.js";
 
@@ -33,6 +34,15 @@ export const findPlayer = async (key) => {
 };
 
 const nameOf = (u) => `${u?.first_name || ""} ${u?.last_name || ""}`.trim() || "A player";
+
+/**
+ * WhatsApp to one player about a replacement, on the approved
+ * `registration_status` template. Not awaited: the swap is already saved.
+ */
+const tellOnWhatsApp = (user, registrationNo, eventName, status) => {
+    if (!user?.mobile) return;
+    void sendRegistrationStatusWhatsApp(user.mobile, { playerName: nameOf(user), registrationNo, eventName, status });
+};
 
 const historyUnavailable = (res) => res.status(503).json({
     success: false,
@@ -190,6 +200,12 @@ export async function replaceSingles({ req, res, reg, event, newUser, reason, dr
             "/dashboard?tab=events"
         ),
     ]);
+
+    const how = requested ? "at your request" : "by the organiser";
+    tellOnWhatsApp(oldUser, reg.registration_no, eventName,
+        `Replaced ${how}. Your place in ${label} now belongs to ${summary.to.name}`);
+    tellOnWhatsApp(newUser, reg.registration_no, eventName,
+        `Added ${requested ? "after the organiser approved" : "by the organiser"}. You now have the place in ${label} in place of ${summary.from?.name || "another player"}`);
 
     return res.json({ success: true, message: "Player replaced", ...summary });
 }
@@ -355,6 +371,11 @@ export async function replaceInTeam({ req, res, reg, event, newUser, reason, dry
         ));
     }
     await Promise.allSettled(notices);
+
+    tellOnWhatsApp(oldUser, reg.registration_no, eventName,
+        `Replaced by ${actor}. Your place in "${team.team_name}" (${label}) now belongs to ${summary.to.name}`);
+    tellOnWhatsApp(newUser, reg.registration_no, eventName,
+        `Added by ${actor}. You now have a place in "${teamName}" (${label}) in place of ${summary.from.name}`);
 
     return res.json({ success: true, message: "Player replaced", ...summary });
 }

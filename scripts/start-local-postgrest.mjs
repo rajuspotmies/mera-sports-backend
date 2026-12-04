@@ -30,6 +30,13 @@ export function startLocalPostgrest({ port = 3333, inherit = true } = {}) {
     const child = spawn(bin, [], {
         stdio: inherit ? "inherit" : ["ignore", "inherit", "inherit"],
         env: {
+            // The database is far away from a local machine: opening a connection
+            // costs over a second, so keep them open instead of reconnecting.
+            PGRST_DB_POOL_MAX_IDLETIME: "1800",
+            PGRST_DB_POOL_MAX_LIFETIME: "3600",
+            // Preparing costs three extra round trips the first time each pooled
+            // connection sees a query, which is most queries on a dev machine.
+            PGRST_DB_PREPARED_STATEMENTS: "false",
             ...process.env,
             PGRST_DB_URI: dbUri,
             PGRST_DB_SCHEMAS: "public",

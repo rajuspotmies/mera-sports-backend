@@ -1,4 +1,6 @@
 import { supabaseAdmin } from "../config/supabaseClient.js";
+import { carryWalkoversForward } from "./matchOutcomeController.js";
+import { liveOutcome } from "../utils/matchOutcome.js";
 import { validateBracketIntegrity } from "../middleware/bracketValidation.js";
 import { createNotification } from "../services/notificationService.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
@@ -1899,12 +1901,15 @@ export const replaceRoundMatches = async (req, res) => {
             // are set during startRounds and must NOT be stripped when the frontend
             // sends a REPLACE_ROUND request (e.g. player swaps, manual seeding).
             const existing = existingMatchesMap.get(String(id).trim());
+            // A walkover / retired / disqualified mark stays while the same two are in the match.
+            const kept = liveOutcome({ player1, player2, outcome: existing?.outcome });
 
             return {
                 id,
                 player1: player1 || null,
                 player2: player2 || null,
-                winner: m && m.winner ? m.winner : null,
+                ...(kept ? { outcome: kept } : {}),
+                winner: kept ? existing.winner || null : m && m.winner ? m.winner : null,
                 score: m && m.score ? m.score : null,
                 // Linkage fields — prefer incoming values if present, else keep existing
                 winnerTo: (m && m.winnerTo) || (existing && existing.winnerTo) || null,
@@ -3832,6 +3837,12 @@ export const recordResult = async (req, res) => {
             .maybeSingle();
 
         if (updateError) throw updateError;
+
+        await carryWalkoversForward({
+            bracket: { id: bracket.id, bracket_data: bracketData },
+            eventId,
+            categoryId: categoryId || bracket.category_id || bracket.category,
+        });
 
         await invalidateMatchesCache(eventId);
         return res.json({

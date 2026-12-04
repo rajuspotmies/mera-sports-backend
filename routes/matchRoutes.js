@@ -12,6 +12,7 @@ import {
     updateMatchScore,
     updateRoundSelectedSets
 } from "../controllers/matchController.js";
+import { recordMatchOutcome, undoMatchOutcome } from "../controllers/matchOutcomeController.js";
 import { fromBody, fromParam, fromRow, requireEventAccess } from "../middleware/eventAccess.js";
 import { categoryScope, newMatchesScope } from "../middleware/sportCategoryScope.js";
 import { verifyAdmin } from "../middleware/rbacMiddleware.js";
@@ -81,6 +82,11 @@ router.delete("/category/:eventId", byEventParam, removalGuard, deleteCategoryMa
 // Update score and status
 // PUT /api/admin/matches/:matchId/score
 router.put("/:matchId/score", byMatchRow, updateMatchScore);
+
+// Result without play (knockout, league, pool): walkover, retired, disqualified (and undo)
+// POST | DELETE /api/admin/matches/:matchId/outcome
+router.post("/:matchId/outcome", byMatchRow, recordMatchOutcome);
+router.delete("/:matchId/outcome", byMatchRow, undoMatchOutcome);
 
 // Delete match (MUST come before GET /:eventId to avoid conflicts)
 // DELETE /api/admin/matches/:matchId

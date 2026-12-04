@@ -1,4 +1,6 @@
 import { supabaseAdmin } from "../config/supabaseClient.js";
+import { carryWalkoversForward } from "./matchOutcomeController.js";
+import { outcomeColumns, withoutOutcomeNotes } from "../utils/matchOutcome.js";
 import { cacheGet, cacheSet } from "../config/redisClient.js";
 import { validateBracketIntegrity } from "../middleware/bracketValidation.js";
 import { resolveEventIdByIdentifier } from "../utils/eventResolver.js";
@@ -292,6 +294,9 @@ export const generateMatchesFromBracket = async (req, res) => {
                     winner: isCompleted ? existingMatch.winner : null,
                     status: isCompleted ? 'COMPLETED' : (isBye ? 'BYE' : 'SCHEDULED')
                 };
+
+                const decided = !isCompleted && outcomeColumns(matchData);
+                if (decided) Object.assign(payload, decided);
 
                 if (existingMatch && !isCompleted) {
                     updatedCount++;
@@ -1522,6 +1527,13 @@ export const updateMatchScore = async (req, res) => {
             return res.status(404).json({ success: false, message: "Match not found" });
         }
 
+        if (currentMatch.score?.outcome) {
+            return res.status(400).json({
+                success: false,
+                message: "This match is a walkover, retired or disqualified result. Undo that result first."
+            });
+        }
+
         const updatePayload = {
             updated_at: new Date().toISOString()
         };
@@ -1821,6 +1833,13 @@ export const finalizeRoundMatches = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "Some matches not found or don't belong to this event/category/round"
+            });
+        }
+
+        if (existingMatches.some((match) => match.score?.outcome)) {
+            return res.status(400).json({
+                success: false,
+                message: "A walkover, retired or disqualified result cannot be scored over. Undo that result first."
             });
         }
 
@@ -2521,6 +2540,12 @@ export const finalizeRoundMatches = async (req, res) => {
 
                     if (updErr) {
                         console.error("Bracket winner propagation update error:", updErr);
+                    } else {
+                        await carryWalkoversForward({
+                            bracket: { ...bracket, bracket_data: { ...bracketDataObj, rounds } },
+                            eventId,
+                            categoryId: existingMatches[0]?.category_id,
+                        });
                     }
                 }
             } catch (propErr) {
@@ -2772,7 +2797,7 @@ export const clearCategoryScores = async (req, res) => {
     try {
         const { data: allMatches, error: fetchError } = await supabaseAdmin
             .from("matches")
-            .select("id, category_id, event_id, round_name")
+            .select("id, category_id, event_id, round_name, score")
             .eq("event_id", eventId);
 
         if (fetchError) {
@@ -2841,6 +2866,13 @@ export const clearCategoryScores = async (req, res) => {
                 success: true,
                 message: "No matches found to clear scores for this category/round",
                 updatedCount: 0
+            });
+        }
+
+        if (matchesToUpdate.some((match) => match.score?.outcome)) {
+            return res.status(400).json({
+                success: false,
+                message: "Undo the walkover, retired and disqualified results before clearing scores."
             });
         }
 
@@ -3069,7 +3101,7 @@ export const getPublicMatches = async (req, res) => {
                 throw bracketMatchError;
             }
 
-            const bracketPayload = { success: true, matches: bracketMatches || [] };
+            const bracketPayload = { success: true, matches: withoutOutcomeNotes(bracketMatches) };
             void cacheSet(cacheKey, bracketPayload, MATCHES_CACHE_TTL);
             return res.status(200).json(bracketPayload);
         }
@@ -3089,7 +3121,7 @@ export const getPublicMatches = async (req, res) => {
                 throw allError;
             }
 
-            const allPayload = { success: true, matches: allMatches || [] };
+            const allPayload = { success: true, matches: withoutOutcomeNotes(allMatches) };
             void cacheSet(cacheKey, allPayload, MATCHES_CACHE_TTL); // fire-and-forget: a cache write must not delay the response
             return res.status(200).json(allPayload);
         }
@@ -3203,7 +3235,7 @@ export const getPublicMatches = async (req, res) => {
             );
         }
 
-        const payload = { success: true, matches: filteredMatches || [] };
+        const payload = { success: true, matches: withoutOutcomeNotes(filteredMatches) };
         void cacheSet(cacheKey, payload, MATCHES_CACHE_TTL); // fire-and-forget: a cache write must not delay the response
         return res.status(200).json(payload);
 

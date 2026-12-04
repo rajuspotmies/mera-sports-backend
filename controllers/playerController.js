@@ -216,11 +216,11 @@ export const getPlayerDashboard = async (req, res) => {
         // render (and cache) a family as though it had no members.
         const { familyMembers, familyRegistrations } = await buildFamilyView(userId);
 
-        // Entries the player was replaced on, and who cancelled the cancelled ones.
-        const { replacedEntries, cancelledBy } = await loadEntryHistory(userId, detailedRegistrations);
+        // Entries the player was replaced on or added to, and who cancelled the cancelled ones.
+        const { replacedEntries, cancelledBy, addedBy } = await loadEntryHistory(userId, detailedRegistrations);
         for (const reg of detailedRegistrations) {
-            const label = cancelledBy.get(String(reg.id));
-            if (label) reg.change_label = label;
+            Object.assign(reg, cancelledBy.get(String(reg.id)));
+            Object.assign(reg, addedBy.get(String(reg.id)));
         }
 
         const payload = {

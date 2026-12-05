@@ -41,6 +41,7 @@ import {
     listPlayers
 } from "../controllers/adminPlayerController.js";
 import { getDashboardStatsForRole } from "../controllers/adminDashboardController.js";
+import { getCoachEntryReport } from "../controllers/coachEntryReportController.js";
 import { getPlayerDetailsForRole, listPlayersForRole, updatePlayerProfileForRole } from "../controllers/adminScopedController.js";
 import {
     getBroadcastAudience,
@@ -125,6 +126,8 @@ router.get("/registrations", verifyAdmin, getRegistrations);
 // Event/category dropdown options for the registrations page
 router.get("/registrations/filters", verifyAdmin, getRegistrationFilters);
 router.get("/transactions", verifyAdmin, getTransactions);
+// Entries made by coaches / institute heads (report, same event scope as transactions)
+router.get("/coach-entries", verifyAdmin, getCoachEntryReport);
 
 /* ================= TRANSACTION ACTIONS ================= */
 router.put("/transactions/:id/verify", verifyAdmin, registrationEvent, verifyTransaction);

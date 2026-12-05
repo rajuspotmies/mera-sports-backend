@@ -13,6 +13,7 @@ import {
 } from "../controllers/playerController.js";
 import { cancelMyEntry, getMyEntry, replaceMyPlayer } from "../controllers/playerEntryController.js";
 import { acceptRequest, declineRequest, listMyRequests, withdrawRequest } from "../controllers/registrationRequestController.js";
+import { acceptRosterInvitation, declineRosterInvitation, listRosterInvitations } from "../controllers/instituteRosterController.js";
 import { verifyPlayer } from "../middleware/rbacMiddleware.js";
 
 // ── Size limits ──
@@ -56,6 +57,10 @@ router.get("/requests", verifyPlayer, listMyRequests);
 router.post("/requests/:id/accept", verifyPlayer, acceptRequest);
 router.post("/requests/:id/decline", verifyPlayer, declineRequest);
 router.post("/requests/:id/withdraw", verifyPlayer, withdrawRequest);
+// An institute head or coach asking to add this player to their list
+router.get("/roster-invitations", verifyPlayer, listRosterInvitations);
+router.post("/roster-invitations/:id/accept", verifyPlayer, acceptRosterInvitation);
+router.post("/roster-invitations/:id/decline", verifyPlayer, declineRosterInvitation);
 
 /* ================= FAMILY MEMBERS ================= */
 router.post("/add-family-member", verifyPlayer, addFamilyMember);

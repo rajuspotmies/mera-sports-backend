@@ -15,6 +15,7 @@
  */
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { cancelEntry } from "../utils/entryCancel.js";
+import { isAccountEntry } from "../utils/enteredBy.js";
 import { badRequestBody } from "../utils/registrationRules.js";
 import { assertCanReplace, assertCanReplaceInTeam, loadEntryContext } from "../utils/registrationReplace.js";
 import { findPlayer } from "./registrationChangeController.js";
@@ -44,7 +45,8 @@ const memberList = (team) => {
 const loadMyEntry = async (req, res) => {
     const { data: reg, error } = await supabaseAdmin
         .from("event_registrations")
-        .select("id, event_id, player_id, team_id, registration_no, status, categories, amount_paid, transaction_id")
+        // "*": entered_by exists only once its migration has run.
+        .select("*")
         .eq("id", req.params.id).maybeSingle();
     // 22P02: not an id at all.
     if (error && error.code !== "22P02") throw error;
@@ -68,8 +70,16 @@ const loadMyEntry = async (req, res) => {
     return { reg, event, team };
 };
 
+const accountEntryReason = (reg) =>
+    `This entry was made by ${reg.entered_by_name || "your coach or institute"}. Ask them or the organiser to change it.`;
+
+const refuseAccountEntry = (res, reg) =>
+    res.status(403).json({ success: false, code: "ENTERED_BY_ACCOUNT", message: accountEntryReason(reg) });
+
 /** Whether the entry can be changed now, and why not. */
 const changeState = async (reg, event, action) => {
+    // An entry a coach / institute made and paid for is not the player's to change.
+    if (isAccountEntry(reg)) return { allowed: false, label: null, reason: accountEntryReason(reg) };
     try {
         const { label } = await loadEntryContext({ reg, event, action });
         return { allowed: true, label, reason: null };
@@ -135,6 +145,7 @@ export const replaceMyPlayer = async (req, res) => {
         const loaded = await loadMyEntry(req, res);
         if (!loaded) return;
         const { reg, event, team } = loaded;
+        if (isAccountEntry(reg)) return refuseAccountEntry(res, reg);
 
         const [oldUser, newUser] = await Promise.all([
             findPlayer(reg.team_id ? req.body?.oldPlayerId : reg.player_id),
@@ -176,6 +187,7 @@ export const cancelMyEntry = async (req, res) => {
         const loaded = await loadMyEntry(req, res);
         if (!loaded) return;
         const { reg, event, team } = loaded;
+        if (isAccountEntry(reg)) return refuseAccountEntry(res, reg);
         const typed = String(req.body?.reason || "").trim().slice(0, 500);
 
         if (!reg.team_id) {

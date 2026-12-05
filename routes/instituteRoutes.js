@@ -4,9 +4,28 @@ import {
     requestBulkApproval,
     cancelBulkApproval,
     getApprovalStatus,
-    finalizeBulkImport,
-    getApprovedPlayers
+    finalizeBulkImport
 } from "../controllers/instituteController.js";
+import {
+    getRoster,
+    updateRosterPlayer,
+    removeRosterPlayer,
+    lookupPlayer,
+    invitePlayer
+} from "../controllers/instituteRosterController.js";
+import {
+    createEntryOrder,
+    downloadEntryReceipt,
+    downloadPaymentReceipts,
+    getEntries,
+    getEntryEvents,
+    getEntryOptions,
+    getEntryOrderStatus,
+    quoteEntries,
+    submitQrEntries,
+    uploadEntryDocument,
+    verifyEntryPayment
+} from "../controllers/instituteEntryController.js";
 import { verifyInstitute } from "../middleware/rbacMiddleware.js";
 
 const router = express.Router();
@@ -27,6 +46,25 @@ router.get("/approval-status", verifyInstitute, getApprovalStatus);
 router.post("/bulk-import-finalize", verifyInstitute, finalizeBulkImport);
 
 // 4. GET /api/institute/approved-players
-router.get("/approved-players", verifyInstitute, getApprovedPlayers);
+router.get("/approved-players", verifyInstitute, getRoster);
+
+// 5. The account's player list: edit, remove, add an existing player
+router.put("/players/:id", verifyInstitute, updateRosterPlayer);
+router.delete("/players/:id", verifyInstitute, removeRosterPlayer);
+router.post("/players/lookup", verifyInstitute, lookupPlayer);
+router.post("/players/invite", verifyInstitute, invitePlayer);
+
+// 6. Entering the listed players in events, and what has been entered
+router.get("/entries", verifyInstitute, getEntries);
+router.get("/entries/events", verifyInstitute, getEntryEvents);
+router.post("/entries/options", verifyInstitute, getEntryOptions);
+router.post("/entries/quote", verifyInstitute, quoteEntries);
+router.post("/entries/document", verifyInstitute, uploadEntryDocument);
+router.post("/entries/qr", verifyInstitute, submitQrEntries);
+router.post("/entries/order", verifyInstitute, createEntryOrder);
+router.post("/entries/verify", verifyInstitute, verifyEntryPayment);
+router.get("/entries/order/:orderId", verifyInstitute, getEntryOrderStatus);
+router.get("/entries/receipt/:registrationNo/:playerId", verifyInstitute, downloadEntryReceipt);
+router.get("/entries/payments/:paymentId/receipts", verifyInstitute, downloadPaymentReceipts);
 
 export default router;

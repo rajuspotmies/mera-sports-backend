@@ -6,6 +6,7 @@ import { calculateAge } from "../utils/age.js";
 import { formatDateIST } from "../utils/dateFormat.js";
 import { getNextPlayerId } from "../utils/playerIdHelper.js";
 import { sendWelcomeWhatsApp } from "../utils/whatsapp.js";
+import { accountFields, accountTypeOf, hasRoster } from "../utils/instituteAccounts.js";
 
 /**
  * ── Excel header normalisation ────────────────────────────────────────────────
@@ -195,6 +196,7 @@ const PROFILE_LIMITS = {
     contactNumber: 10,
     website: 200,
     address: 250,
+    academyName: 100,
 };
 
 // 1. PUT /api/institute/profile
@@ -211,14 +213,22 @@ export const updateInstituteProfile = async (req, res) => {
         const website = String(raw.website || "").trim();
         const address = String(raw.address || "").trim();
 
+        const { data: account, error: accountError } = await supabaseAdmin
+            .from("users").select("*").eq("id", institute_id).maybeSingle();
+        if (accountError) throw accountError;
+        // The academy name belongs to coaches. A request that does not send it
+        // leaves the stored one alone.
+        const writesAcademy = accountTypeOf(account) === "coach" && raw.academyName !== undefined;
+        const academyName = writesAcademy ? String(raw.academyName || "").trim() : "";
+
         // Presence checked against what was sent, not the digit-stripped number,
         // so a phone of "abcdefghij" reports as invalid rather than missing.
         if (!instituteName || !email || !String(raw.contactNumber || "").trim()) {
-            return res.status(400).json({ success: false, message: "Institute Name, Email, and Contact Number are required." });
+            return res.status(400).json({ success: false, message: `${accountTypeOf(account) === "coach" ? "Coach" : "Institute"} Name, Email, and Contact Number are required.` });
         }
 
         for (const [field, max] of Object.entries(PROFILE_LIMITS)) {
-            const value = { instituteName, email, contactNumber, website, address }[field];
+            const value = { instituteName, email, contactNumber, website, address, academyName }[field];
             if (value && value.length > max) {
                 return res.status(400).json({ success: false, message: `${field} must be ${max} characters or fewer.` });
             }
@@ -253,10 +263,11 @@ export const updateInstituteProfile = async (req, res) => {
                 email: email,
                 mobile: contactNumber,
                 website: website || null,
-                apartment: address || null
+                apartment: address || null,
+                ...(writesAcademy ? { academy_name: academyName || null } : {})
             })
             .eq("id", institute_id)
-            .select("id, institute_name, name, email, role, verification")
+            .select("*")
             .single();
 
         if (error) {
@@ -288,7 +299,8 @@ export const updateInstituteProfile = async (req, res) => {
                 instituteName: data.institute_name || data.name,
                 email: data.email,
                 role: data.role,
-                status: data.verification
+                status: data.verification,
+                ...accountFields(data)
             }
         });
     } catch (err) {
@@ -489,6 +501,8 @@ export const finalizeBulkImport = async (req, res) => {
 
         const successful = [];
         const failed = [];
+        // Asked once, before anything is written.
+        const keepList = await hasRoster();
 
         // ── PHASE 1: Parse every row (DOB + field extraction) ─────────────────
         // Fast synchronous pass — no I/O, no hashing yet.
@@ -677,7 +691,27 @@ export const finalizeBulkImport = async (req, res) => {
             // player registrations) acquire Supabase connection pool slots between inserts.
             await new Promise(resolve => setTimeout(resolve, 30));
 
-            if (insertError) {
+            // The player belongs on this account's list. Without that line they
+            // would exist but be invisible to the account, so the row is undone
+            // and can simply be uploaded again.
+            let listError = null;
+            if (!insertError && keepList) {
+                ({ error: listError } = await supabaseAdmin.from("institute_players").insert({
+                    account_id: institute_id,
+                    player_id: student.id,
+                    source: "imported",
+                    status: "active",
+                    import_name: resolvedInstituteName
+                }));
+                if (listError) {
+                    console.error(`[BULK-IMPORT] List entry failed for ${student.player_id}:`, listError.message);
+                    await supabaseAdmin.from("users").delete().eq("id", student.id);
+                }
+            }
+
+            if (listError) {
+                failed.push({ row, errorField: null, reason: "Could not add this student to your list. Please upload this row again." });
+            } else if (insertError) {
                 let reason = insertError.message;
                 let errorField = null;
                 const msg = insertError.message?.toLowerCase() || "";
@@ -700,7 +734,7 @@ export const finalizeBulkImport = async (req, res) => {
                         reason = "Player ID generation collided — retry this row. If it repeats, player_id_seq needs resyncing.";
                         errorField = null;
                     }
-                    else if (msg.includes("email")) { reason = `Email already registered in the system: ${student.email}`; errorField = "email"; }
+                    else if (msg.includes("email")) { reason = `Email already registered in the system: ${student.email}. If this is the same student, add them with their Player ID.`; errorField = "email"; }
                     else if (msg.includes("mobile")) { reason = `Mobile number already registered: ${student.mobile}`; errorField = "mobile"; }
                     else if (msg.includes("aadhaar")) { reason = "Aadhaar number already exists in the system."; errorField = "aadhaar"; }
                     else { reason = `Duplicate unique field: ${insertError.message}`; }
@@ -754,44 +788,5 @@ export const finalizeBulkImport = async (req, res) => {
     } catch (err) {
         console.error("FINALIZE BULK IMPORT ERROR:", err);
         return res.status(500).json({ success: false, message: "Failed to finalize bulk import: " + err.message });
-    }
-};
-
-// 4. GET /api/institute/approved-players
-export const getApprovedPlayers = async (req, res) => {
-    try {
-        const { id: institute_id } = req.user;
-
-        // Fetch institute name
-        const { data: institute, error: instError } = await supabaseAdmin
-            .from("users")
-            .select("name, institute_name")
-            .eq("id", institute_id)
-            .single();
-
-        if (instError || !institute) {
-            return res.status(404).json({ success: false, message: "Institute not found." });
-        }
-
-        const resolvedInstituteName = institute.institute_name || institute.name || "Unknown Institute";
-
-        // Query the database to find all players belonging to this institute_name
-        const { data: players, error } = await supabaseAdmin
-            .from("users")
-            .select("first_name, last_name, dob, gender, mobile, email, aadhaar, created_at")
-            .eq("institute_name", resolvedInstituteName)
-            .eq("role", "player")
-            .order("created_at", { ascending: false });
-
-        if (error) throw error;
-
-        return res.status(200).json({
-            success: true,
-            players: players || []
-        });
-
-    } catch (err) {
-        console.error("GET APPROVED PLAYERS ERROR:", err);
-        return res.status(500).json({ success: false, message: "Failed to retrieve approved players" });
     }
 };

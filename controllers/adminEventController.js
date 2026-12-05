@@ -10,6 +10,8 @@ import { getManageableEventIds } from "../middleware/eventAccess.js";
 import { tallyRegistrationEntries } from "../utils/registrationRules.js";
 import { withRulesAcceptance } from "../utils/rulesAcceptance.js";
 import { withChangeNotes, withPaymentChangeNotes } from "../utils/adminChangeNotes.js";
+import { loadEnteredBy, withEnteredBy } from "../utils/enteredBy.js";
+import { sendEntrySummary } from "../utils/accountEntrySummary.js";
 
 // Fire-and-forget WhatsApp status update to the registration's player
 const notifyRegistrationStatusWhatsApp = (playerId, eventName, registrationNo, status) => {
@@ -301,7 +303,7 @@ export const getRegistrations = async (req, res) => {
 
             await attachMemberPlayerCodes(registrations);
             const summary = await summarizeRegistrations({ eventIds, eventId, search, category, apartment });
-            return res.json({ success: true, registrations: await withChangeNotes(await withRulesAcceptance(registrations)), total_count: matchedIds.length, summary });
+            return res.json({ success: true, registrations: await withChangeNotes(await withRulesAcceptance(await withEnteredBy(registrations))), total_count: matchedIds.length, summary });
         }
 
         let query = applyRegistrationScope(
@@ -323,7 +325,7 @@ export const getRegistrations = async (req, res) => {
         // The summary is for the paged list page only; the event page (no page
         // param) loads every row and does not need it.
         const summary = pageNum ? await summarizeRegistrations({ eventIds, eventId, search, category, apartment }) : undefined;
-        res.json({ success: true, registrations: await withChangeNotes(await withRulesAcceptance(registrations)), total_count: count, ...(summary ? { summary } : {}) });
+        res.json({ success: true, registrations: await withChangeNotes(await withRulesAcceptance(await withEnteredBy(registrations))), total_count: count, ...(summary ? { summary } : {}) });
     } catch (err) {
         console.error("ADMIN REGISTRATIONS ERROR:", err);
         res.status(500).json({ message: "Failed to fetch registrations" });
@@ -444,6 +446,28 @@ const tagCartPayments = async (lines) => {
     });
 };
 
+/**
+ * Mark the lines a coach / institute paid for its players: who entered them, and
+ * the player of each entry (one payment covers several). Only adds to the line.
+ */
+const withAccountEntries = async (lines, rows) => {
+    const marks = await loadEnteredBy(rows.map((r) => r.id));
+    if (marks.size === 0) return lines;
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    return lines.map((line) => {
+        const mark = (line.registration_ids || []).map((id) => marks.get(String(id))).find(Boolean);
+        if (!mark) return line;
+        return {
+            ...line,
+            entered_by_name: mark.name,
+            entries: line.entries.map((e) => {
+                const user = byId.get(String(e.id))?.users;
+                return user ? { ...e, player_name: `${user.first_name || ""} ${user.last_name || ""}`.trim(), player_code: user.player_id || null } : e;
+            }),
+        };
+    });
+};
+
 export const getTransactions = async (req, res) => {
     try {
         const { eventId, page, limit } = req.query;
@@ -502,7 +526,7 @@ export const getTransactions = async (req, res) => {
         // many of those this response covers, for "loaded N of M" notices.
         res.json({
             success: true,
-            transactions: await withPaymentChangeNotes(await tagCartPayments(groupRowsByPayment(allRows))),
+            transactions: await withAccountEntries(await withPaymentChangeNotes(await tagCartPayments(groupRowsByPayment(allRows))), allRows),
             total_count: count,
             row_count: (rows || []).length,
         });
@@ -540,14 +564,15 @@ const expandToPaymentRows = async (ids) => {
 };
 
 /** Tell a partner / squad that their captain's entry was approved or rejected. */
-const notifyTeamOfStatus = async (teamId, eventName, status) => {
+const notifyTeamOfStatus = async (teamId, eventName, status, enteredByName = null) => {
     try {
         const { data: team } = await supabaseAdmin
             .from("player_teams").select("team_name, captain_name, members").eq("id", teamId).maybeSingle();
         if (!team || !Array.isArray(team.members)) return;
+        const who = enteredByName || team.captain_name || "Your captain";
         const text = status === "verified"
-            ? `${team.captain_name || "Your captain"}'s registration of "${team.team_name}" for ${eventName} is confirmed — the entry fee is paid.`
-            : `${team.captain_name || "Your captain"}'s registration of "${team.team_name}" for ${eventName} was rejected by the organiser.`;
+            ? `${who}'s registration of "${team.team_name}" for ${eventName} is confirmed — the entry fee is paid.`
+            : `${who}'s registration of "${team.team_name}" for ${eventName} was rejected by the organiser.`;
         await Promise.allSettled(
             team.members
                 .filter((m) => m?.id)
@@ -593,8 +618,9 @@ const applyRegistrationStatus = async (ids, status) => {
 
     const statusLabel = status === "verified" ? "Verified" : "Rejected";
     const notifiedPayments = new Set();
+    const accountMarks = await loadEnteredBy(rows.map((r) => r.id));
     for (const reg of rows) {
-        if (reg.team_id) notifyTeamOfStatus(reg.team_id, reg.events?.name || "the event", status);
+        if (reg.team_id) notifyTeamOfStatus(reg.team_id, reg.events?.name || "the event", status, accountMarks.get(String(reg.id))?.name);
 
         // Per payment and player: every row of a payment has the same player
         // unless an admin replaced the player on one entry.
@@ -613,6 +639,16 @@ const applyRegistrationStatus = async (ids, status) => {
         if (status === "verified") notifyRegistrationApproved(reg.id);
         else notifyRegistrationStatusWhatsApp(reg.player_id, reg.events?.name, reg.registration_no, statusLabel);
     }
+    // The coach / institute that paid gets one summary, not one per player.
+    const summaries = new Map();
+    for (const reg of rows) {
+        const accountId = accountMarks.get(String(reg.id))?.id;
+        if (!accountId) continue;
+        const key = `${accountId}|${reg.transaction_id || reg.id}`;
+        if (!summaries.has(key)) summaries.set(key, { accountId, registrationIds: [] });
+        summaries.get(key).registrationIds.push(reg.id);
+    }
+    for (const summary of summaries.values()) sendEntrySummary({ ...summary, kind: status });
     return rows;
 };
 

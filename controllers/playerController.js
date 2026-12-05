@@ -167,9 +167,22 @@ export const getPlayerDashboard = async (req, res) => {
             (regTeams || []).forEach(t => { teamsById[t.id] = t; });
         }
 
+        // An entry a coach / institute made is paid by their transaction, which
+        // is not among the player's own. Only how it was paid is shown, never
+        // the amount of the whole payment.
+        const accountPayments = new Map();
+        const accountTxIds = [...new Set((registrations || []).filter((r) => (r.entered_by || r.entered_by_name) && r.transaction_id).map((r) => r.transaction_id))];
+        if (accountTxIds.length > 0) {
+            const { data: paid } = await supabaseAdmin.from("transactions").select("id, payment_mode, payment_id").in("id", accountTxIds);
+            (paid || []).forEach((t) => accountPayments.set(t.id, t));
+        }
+
         // Merge Details (pure in-memory now — no awaits inside the loop)
         const detailedRegistrations = (registrations || []).map(withEnteredSports).map((reg) => {
-            const txn = (transactions || []).find(t => (reg.transaction_id && t.id === reg.transaction_id) || (t.event_id === reg.event_id));
+            const byAccount = Boolean(reg.entered_by || reg.entered_by_name);
+            const txn = byAccount
+                ? accountPayments.get(reg.transaction_id)
+                : (transactions || []).find(t => (reg.transaction_id && t.id === reg.transaction_id) || (t.event_id === reg.event_id));
             let teamDetails = null;
             let isTeamMember = false;
             let isCaptain = false;
@@ -205,10 +218,10 @@ export const getPlayerDashboard = async (req, res) => {
                 team_details: teamDetails,
                 is_team_member: isTeamMember,
                 is_captain: isCaptain,
-                registered_by: isPayer ? 'self' : 'team',
+                registered_by: byAccount ? 'account' : isPayer ? 'self' : 'team',
                 // Who entered this player, for "Registered by <captain>" on the
                 // event and dashboard pages. Null when they registered themselves.
-                registered_by_name: isPayer ? null : (teamDetails?.captain_name || null),
+                registered_by_name: byAccount ? (reg.entered_by_name || "Your coach or institute") : isPayer ? null : (teamDetails?.captain_name || null),
             };
         });
 

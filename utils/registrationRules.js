@@ -623,8 +623,14 @@ export const entriesFromRequest = (body) => {
  *
  * Returns { fee, groups, categoryObjects } where `groups` are the rows to write:
  * one per Doubles/Team entry, then one for all singles.
+ *
+ * Used by a coach / institute entering someone else:
+ *   payerName      names the player (captain) in messages, instead of "you"
+ *   activeEntries  the event's entries already loaded, with the ones chosen
+ *                  earlier in the same payment added
+ *   unsavedTeams   Map id -> team for a pair / squad not written yet
  */
-export const validateRegistrationEntries = async ({ event, userId, payingUser, entries, ignoreSlots = false }) => {
+export const validateRegistrationEntries = async ({ event, userId, payingUser, entries, ignoreSlots = false, payerName = null, activeEntries: loadedEntries = null, unsavedTeams = null }) => {
     if (!Array.isArray(entries) || entries.length === 0) {
         throw badRequest("Select at least one category");
     }
@@ -668,16 +674,17 @@ export const validateRegistrationEntries = async ({ event, userId, payingUser, e
 
     assertCategoriesOpen(event, resolved.map((r) => r.cat.id));
     const ageYear = eventAgeYear(event);
-    assertPlayerEligible(payingUser, resolved.map((r) => r.cat), null, ageYear);
+    assertPlayerEligible(payingUser, resolved.map((r) => r.cat), payerName, ageYear);
 
     // Teams: existence, captaincy, roster.
     const teamIds = [...new Set(resolved.map((r) => r.teamId).filter(Boolean))];
-    const teamsById = new Map();
-    if (teamIds.length > 0) {
+    const teamsById = new Map(unsavedTeams || []);
+    const savedTeamIds = teamIds.filter((id) => !teamsById.has(String(id)));
+    if (savedTeamIds.length > 0) {
         const { data: teams, error } = await supabaseAdmin
             .from("player_teams")
             .select("id, team_name, captain_id, captain_name, members, status")
-            .in("id", teamIds);
+            .in("id", savedTeamIds);
         if (error) throw error;
         for (const t of teams || []) teamsById.set(String(t.id), t);
     }
@@ -729,14 +736,15 @@ export const validateRegistrationEntries = async ({ event, userId, payingUser, e
         const roster = rosterFor(team, r.cat);
         const size = roster.length + 1; // + captain
         const { min, max } = teamSizeRule(r.cat);
+        const withYou = payerName ? "" : " including you";
         if (isDoublesMatchType(r.cat.matchType) && size !== 2) {
             throw badRequest(
-                `"${categoryLabel(r.cat)}" is a doubles category: enter you + exactly 1 partner. "${team.team_name}" has ${size} players.`,
+                `"${categoryLabel(r.cat)}" is a doubles category: ${payerName ? "choose exactly 2 players" : "enter you + exactly 1 partner"}. "${team.team_name}" has ${size} players.`,
                 "TEAM_SIZE", extra
             );
         }
-        if (size < min) throw badRequest(`"${categoryLabel(r.cat)}" needs at least ${min} players including you. "${team.team_name}" has ${size}.`, "TEAM_SIZE", extra);
-        if (max !== null && size > max) throw badRequest(`"${categoryLabel(r.cat)}" allows at most ${max} players including you. "${team.team_name}" has ${size}.`, "TEAM_SIZE", extra);
+        if (size < min) throw badRequest(`"${categoryLabel(r.cat)}" needs at least ${min} players${withYou}. "${team.team_name}" has ${size}.`, "TEAM_SIZE", extra);
+        if (max !== null && size > max) throw badRequest(`"${categoryLabel(r.cat)}" allows at most ${max} players${withYou}. "${team.team_name}" has ${size}.`, "TEAM_SIZE", extra);
 
         for (const { member, user } of roster) {
             assertPlayerEligible(user, [r.cat], memberDisplay(member, user), ageYear);
@@ -746,13 +754,13 @@ export const validateRegistrationEntries = async ({ event, userId, payingUser, e
     }
 
     // Nobody may be entered twice in the same category.
-    const activeEntries = await loadActiveEventEntries(event);
+    const activeEntries = loadedEntries || await loadActiveEventEntries(event);
     const participants = categoryParticipants(activeEntries, resolved.map((r) => r.cat));
     for (const r of resolved) {
         const holders = participants.get(String(r.cat.id));
         const extra = { categoryId: String(r.cat.id) };
         if (holders.has(String(userId))) {
-            throw badRequest(`You are already registered in "${categoryLabel(r.cat)}"`, "ALREADY_REGISTERED", extra);
+            throw badRequest(`${payerName ? `${payerName} is` : "You are"} already registered in "${categoryLabel(r.cat)}"`, "ALREADY_REGISTERED", extra);
         }
         for (const { member, user } of r.roster || []) {
             if (holders.has(String(user.id))) {
@@ -791,7 +799,7 @@ export const validateRegistrationEntries = async ({ event, userId, payingUser, e
             const payerHolds = held.get(holderKey(userId, r.cat.sportKey));
             if (payerHolds) {
                 throw badRequest(
-                    `${singleMessage} You are already registered in "${payerHolds}".`,
+                    `${singleMessage} ${payerName ? `${payerName} is` : "You are"} already registered in "${payerHolds}".`,
                     "SINGLE_CATEGORY_ONLY", extra
                 );
             }

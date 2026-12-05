@@ -95,6 +95,44 @@ export const sendRegistrationEmail = async (toEmail, details) => {
     }
 };
 
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+
+/**
+ * One email to a coach / institute about a payment for its players, in place of
+ * a message per player.
+ * @param {object} details - { accountName, heading, intro, amount, reference,
+ *   lines: [{ playerName, eventName, categories, registrationNo, amount }] }
+ */
+export const sendAccountEntrySummary = async (toEmail, details) => {
+    if (!toEmail) return false;
+    const { accountName, heading, intro, amount, reference, lines = [] } = details;
+    const cell = 'style="padding:8px;border:1px solid #e5e7eb;text-align:left;vertical-align:top;"';
+    const rows = lines.map((l) => `<tr><td ${cell}>${escapeHtml(l.playerName)}</td><td ${cell}>${escapeHtml(l.eventName)}<br><span style="color:#6b7280">${escapeHtml(l.categories)}</span></td><td ${cell}>${escapeHtml(l.registrationNo)}</td><td ${cell}>&#8377;${escapeHtml(l.amount)}</td></tr>`).join("");
+    const html = `
+        <div style="font-family: Arial, sans-serif; max-width: 640px; margin: 0 auto; border: 1px solid #e0e0e0; border-radius: 8px; overflow: hidden;">
+            <div style="background-color: #4F46E5; padding: 20px; text-align: center; color: white;"><h1 style="margin: 0;">${escapeHtml(heading)}</h1></div>
+            <div style="padding: 24px;">
+                <p>Dear <strong>${escapeHtml(accountName)}</strong>,</p>
+                <p>${escapeHtml(intro)}</p>
+                <table style="width:100%;border-collapse:collapse;font-size:13px;"><tr><th ${cell}>Player</th><th ${cell}>Event / category</th><th ${cell}>Registration No</th><th ${cell}>Fee</th></tr>${rows}</table>
+                <p><strong>Total:</strong> &#8377;${escapeHtml(amount)}${reference ? `<br><strong>Payment reference:</strong> ${escapeHtml(reference)}` : ""}</p>
+                <p>Receipts are available in your dashboard, under Entries, once an entry is confirmed.</p>
+            </div>
+            <div style="background-color: #f3f4f6; padding: 15px; text-align: center; color: #6b7280; font-size: 12px;">&copy; ${new Date().getFullYear()} Sports Paramount. All rights reserved.</div>
+        </div>`;
+    try {
+        const { error } = await resend.emails.send({ from: FROM_ADDRESS, to: [toEmail], subject: heading, html });
+        if (error) {
+            console.error("Resend error (sendAccountEntrySummary):", error);
+            return false;
+        }
+        return true;
+    } catch (err) {
+        console.error("Error sending account summary:", err);
+        return false;
+    }
+};
+
 /**
  * Send Player Registration Success Email (Welcome Email with credentials)
  * @param {string} toEmail - Recipient Email

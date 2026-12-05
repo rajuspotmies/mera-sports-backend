@@ -19,6 +19,7 @@ import { getNextPlayerId } from "../utils/playerIdHelper.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { cleanFlatBuildingWing, cleanTshirtSize, normalizeGender } from "../utils/playerProfileFields.js";
 import { invalidateDashboardCache } from "../utils/dashboardCache.js";
+import { ACCOUNT_TYPES, accountFields, isMissingColumn } from "../utils/instituteAccounts.js";
 
 /* ================= FORGOT PASSWORD ================= */
 
@@ -1215,6 +1216,7 @@ const INSTITUTE_LIMITS = {
     website: 200,
     address: 250,
     password: 64,
+    academyName: 100,
 };
 const PASSWORD_MIN_LENGTH = 6;
 
@@ -1231,16 +1233,23 @@ export const registerInstitute = async (req, res) => {
         const website = String(raw.website || "").trim();
         const address = String(raw.address || "").trim();
         const password = String(raw.password || "");
+        // Institute head or coach. Nothing sent = institute head, as before.
+        const accountType = String(raw.accountType || "institute");
+        if (!ACCOUNT_TYPES.includes(accountType)) {
+            return res.status(400).json({ message: "Please choose Institute Head or Coach." });
+        }
+        const isCoach = accountType === "coach";
+        const academyName = isCoach ? String(raw.academyName || "").trim() : "";
 
         // Presence is checked against what was actually sent, not the stripped
         // number — otherwise a phone of "abcdefghij" strips to "" and gets
         // reported as a missing field instead of an invalid one.
         if (!instituteName || !email || !String(raw.contactNumber || "").trim() || !password) {
-            return res.status(400).json({ message: "Missing required fields: Institute Name, Email, Contact Number, or Password" });
+            return res.status(400).json({ message: `Missing required fields: ${isCoach ? "Coach" : "Institute"} Name, Email, Contact Number, or Password` });
         }
 
         for (const [field, max] of Object.entries(INSTITUTE_LIMITS)) {
-            const value = { instituteName, email, contactNumber, website, address, password }[field];
+            const value = { instituteName, email, contactNumber, website, address, password, academyName }[field];
             if (value && value.length > max) {
                 return res.status(400).json({ message: `${field} must be ${max} characters or fewer.` });
             }
@@ -1296,10 +1305,17 @@ export const registerInstitute = async (req, res) => {
             password: hashedPassword,
             role: 'institutehead',
             verification: 'pending',
-            apartment: address || null
+            apartment: address || null,
+            // Sent for coaches only, so institute sign-up never depends on the
+            // new columns.
+            ...(isCoach ? { account_type: 'coach', academy_name: academyName || null } : {})
         });
 
         if (insertError) {
+            if (isCoach && isMissingColumn(insertError)) {
+                console.error("🔴 [RegisterInstitute] Coach columns are missing — run the migrations.");
+                return res.status(503).json({ message: "Coach registration is not available yet. Please try again later." });
+            }
             const isNetworkError = insertError.message?.includes("fetch failed") || insertError.message?.includes("network") || insertError.code === '';
             if (isNetworkError) {
                 console.error("🔴 [RegisterInstitute] Supabase insert failed — connection error:", insertError.message);
@@ -1396,7 +1412,8 @@ export const loginInstitute = async (req, res) => {
                 website: user.website,
                 apartment: user.apartment,
                 role: user.role,
-                status: user.verification   // 'pending' | 'verified' | 'rejected'
+                status: user.verification,  // 'pending' | 'verified' | 'rejected'
+                ...accountFields(user)
             },
         });
 

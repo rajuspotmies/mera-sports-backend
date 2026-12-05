@@ -4,6 +4,7 @@ import { createNotification } from "../services/notificationService.js";
 import { getManageableEventIds, invalidateEventAccessCache } from "../middleware/eventAccess.js";
 import { withoutPassword } from "../utils/userSanitize.js";
 import { invalidateAdminAuthCache, invalidateAdminPermissionCache } from "../middleware/rbacMiddleware.js";
+import { accountFields } from "../utils/instituteAccounts.js";
 
 // GET /api/admin/list-admins
 export const listAdmins = async (req, res) => {
@@ -25,7 +26,7 @@ export const getPendingInstitutes = async (req, res) => {
     try {
         const { data: institutes, error } = await supabaseAdmin
             .from("users")
-            .select("id, first_name, last_name, name, institute_name, email, mobile, website, city, state, country, role, verification, created_at")
+            .select("*")
             .eq("role", "institutehead")
             .eq("verification", "pending");
 
@@ -45,7 +46,8 @@ export const getPendingInstitutes = async (req, res) => {
             country: inst.country,
             role: inst.role,
             verification: inst.verification,
-            created_at: inst.created_at
+            created_at: inst.created_at,
+            ...accountFields(inst)
         }));
 
         res.json({ success: true, data: mappedData });
@@ -74,17 +76,20 @@ export const getPendingStudentImports = async (req, res) => {
         const uniqueIds = [...new Set(approvals.map(a => a.institute_id))];
         const { data: users } = await supabaseAdmin
             .from("users")
-            .select("id, institute_name, name")
+            .select("*")
             .in("id", uniqueIds);
 
         const nameMap = {};
+        const typeMap = {};
         for (const u of (users || [])) {
             nameMap[u.id] = u.institute_name || u.name || null;
+            typeMap[u.id] = accountFields(u).accountType;
         }
 
         const resolved = approvals.map(a => ({
             ...a,
-            institute_name: nameMap[a.institute_id] || a.institute_name
+            institute_name: nameMap[a.institute_id] || a.institute_name,
+            accountType: typeMap[a.institute_id] || "institute"
         }));
 
         res.json({ success: true, data: resolved });
@@ -112,17 +117,20 @@ export const getApprovedStudentImports = async (req, res) => {
         const uniqueIds = [...new Set(approvals.map(a => a.institute_id))];
         const { data: users } = await supabaseAdmin
             .from("users")
-            .select("id, institute_name, name")
+            .select("*")
             .in("id", uniqueIds);
 
         const nameMap = {};
+        const typeMap = {};
         for (const u of (users || [])) {
             nameMap[u.id] = u.institute_name || u.name || null;
+            typeMap[u.id] = accountFields(u).accountType;
         }
 
         const resolved = approvals.map(a => ({
             ...a,
-            institute_name: nameMap[a.institute_id] || a.institute_name
+            institute_name: nameMap[a.institute_id] || a.institute_name,
+            accountType: typeMap[a.institute_id] || "institute"
         }));
 
         res.json({ success: true, data: resolved });
@@ -178,7 +186,7 @@ export const getVerifiedInstitutes = async (req, res) => {
     try {
         const { data: institutes, error } = await supabaseAdmin
             .from("users")
-            .select("id, first_name, last_name, name, institute_name, email, mobile, website, city, state, country, role, verification, created_at")
+            .select("*")
             .eq("role", "institutehead")
             .eq("verification", "verified");
 
@@ -197,7 +205,8 @@ export const getVerifiedInstitutes = async (req, res) => {
             country: inst.country,
             role: inst.role,
             verification: inst.verification,
-            created_at: inst.created_at
+            created_at: inst.created_at,
+            ...accountFields(inst)
         }));
 
         res.json({ success: true, data: mappedData });

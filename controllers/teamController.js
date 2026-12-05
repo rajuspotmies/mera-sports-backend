@@ -296,7 +296,7 @@ const sameRoster = (a, b) => {
  * The captain's existing pair or team with exactly these players in this sport,
  * or null. Deleted teams do not count.
  */
-const findSameTeam = async (captainId, sport, members, exceptId) => {
+export const findSameTeam = async (captainId, sport, members, exceptId) => {
     const { data, error } = await supabaseAdmin.from('player_teams').select('*').eq('captain_id', captainId)
         .or('status.is.null,status.neq.deleted')
         .order('created_at', { ascending: false });

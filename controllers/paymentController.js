@@ -12,6 +12,7 @@ import { isReceiptEligible } from "../utils/approvalNotifications.js";
 import { formatDateIST } from "../utils/dateFormat.js";
 import { afterEntriesRecorded } from "../utils/entriesRecorded.js";
 import { completeCartCheckout } from "./cartController.js";
+import { completeInstituteCheckout } from "./instituteEntryController.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { acceptsManual, acceptsRazorpay } from "../utils/paymentGateway.js";
 import { assertCommunityAllowed } from "../utils/communityRestriction.js";
@@ -191,9 +192,11 @@ const recordVerifiedRegistration = async ({ orderId, paymentId, userId, eventId,
 const allCategoriesOf = (groups) => groups.flatMap((g) => g.categories || []);
 
 // Email + WhatsApp + team notifications — fire-and-forget, never blocks the response.
-export const dispatchRegistrationSideEffects = ({ userId, eventId, registrationNo, amount, groups, paymentId, paymentMode = "razorpay", status = "Confirmed" }) => {
+// The returned promise (it never rejects) lets a caller with many players send
+// them one after another. `enteredByName`: a coach or institute made the entry.
+export const dispatchRegistrationSideEffects = ({ userId, eventId, registrationNo, amount, groups, paymentId, paymentMode = "razorpay", status = "Confirmed", enteredByName = null }) => {
     const categories = allCategoriesOf(groups);
-    (async () => {
+    const payer = (async () => {
         try {
             const { data: user } = await supabaseAdmin.from("users").select("email, first_name, mobile").eq("id", userId).single();
             const { data: event } = await supabaseAdmin.from("events").select("name").eq("id", eventId).single();
@@ -224,10 +227,11 @@ export const dispatchRegistrationSideEffects = ({ userId, eventId, registrationN
     // Each partner / squad is told which category they were entered in.
     for (const g of groups) {
         if (!g.teamId) continue;
-        notifyTeamMembersOfRegistration(g.teamId, eventId, g.categories, status).catch(e =>
+        notifyTeamMembersOfRegistration(g.teamId, eventId, g.categories, status, enteredByName).catch(e =>
             console.error("Team registration notification error:", e)
         );
     }
+    return payer;
 };
 
 const describeCategories = (categories) =>
@@ -241,7 +245,7 @@ const describeCategories = (categories) =>
  * Uses a single prefetch query instead of sequential per-member lookups,
  * and Promise.allSettled for safe parallel notification delivery.
  */
-async function notifyTeamMembersOfRegistration(teamId, eventId, categories = [], status = "Confirmed") {
+async function notifyTeamMembersOfRegistration(teamId, eventId, categories = [], status = "Confirmed", enteredByName = null) {
     try {
         // Fetch team and event data in parallel
         const [teamResult, eventResult] = await Promise.all([
@@ -304,7 +308,7 @@ async function notifyTeamMembersOfRegistration(teamId, eventId, categories = [],
             return createNotification(
                 userId,
                 'Team Event Registration',
-                `${captainName} (captain) registered you with "${team.team_name}" for "${eventName}"${categoryText ? ` — ${categoryText}` : ''}. ${paymentText}`,
+                `${enteredByName || `${captainName} (captain)`} registered you with "${team.team_name}" for "${eventName}"${categoryText ? ` — ${categoryText}` : ''}. ${paymentText}`,
                 'info',
                 '/dashboard?tab=events'
             );
@@ -774,6 +778,11 @@ export const razorpayWebhook = async (req, res) => {
                 await completeCartCheckout({ orderId, paymentId });
                 return res.json({ received: true });
             }
+            // The same for a coach's / institute's payment for its players.
+            if (notes.instituteCheckoutId) {
+                await completeInstituteCheckout({ orderId, paymentId });
+                return res.json({ received: true });
+            }
 
             // Idempotency check — skip if already processed by frontend callback
             const { data: existing, error: existingErr } = await supabaseAdmin
@@ -841,7 +850,7 @@ export const razorpayWebhook = async (req, res) => {
 
 // Letters and digits that are not mistaken for one another when read out.
 const REFERENCE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-const newQrReference = () => `QR-${Array.from({ length: 8 }, () => REFERENCE_ALPHABET[crypto.randomInt(REFERENCE_ALPHABET.length)]).join("")}`;
+export const newQrReference = () => `QR-${Array.from({ length: 8 }, () => REFERENCE_ALPHABET[crypto.randomInt(REFERENCE_ALPHABET.length)]).join("")}`;
 
 // POST /api/payment/submit-manual-payment
 export const submitManualPayment = async (req, res) => {
@@ -1251,50 +1260,36 @@ export const getRegistrationStatus = async (req, res) => {
  * browser as raw HTML, which both drifted from these and mis-rendered ₹ on
  * mobile (no charset declared on the downloaded file).
  */
-export const downloadRegistrationReceipt = async (req, res) => {
-    try {
-        const userId = req.user?.id;
-        const { registrationNo } = req.params;
+/**
+ * What goes on the receipt of the registration `userId` holds under this number.
+ * Returns { missing } or { notReady: status } instead when there is none to give.
+ */
+export const loadReceiptDetails = async (registrationNo, userId) => {
+    // All rows of the payment (one per Doubles/Team entry plus singles)
+    // make one receipt: every category, the total amount.
+    const registration = await loadOwnedRegistration(
+        registrationNo, userId,
+        "id, registration_no, player_id, event_id, categories, amount_paid, status, created_at, transaction_id, manual_transaction_id"
+    );
+    if (!registration) return { missing: true };
 
-        if (!userId) return res.status(401).json({ message: "Unauthorized" });
-        if (!registrationNo) return res.status(400).json({ message: "Missing registration number" });
+    // The receipt is released only after admin approval.
+    if (!isReceiptEligible(registration.status)) return { notReady: registration.status };
 
-        // All rows of the payment (one per Doubles/Team entry plus singles)
-        // make one receipt: every category, the total amount.
-        const registration = await loadOwnedRegistration(
-            registrationNo, userId,
-            "id, registration_no, player_id, event_id, categories, amount_paid, status, created_at, transaction_id, manual_transaction_id"
-        );
+    const [{ data: user }, { data: event }, { data: transaction }] = await Promise.all([
+        supabaseAdmin.from("users").select("first_name").eq("id", userId).maybeSingle(),
+        supabaseAdmin.from("events").select("name").eq("id", registration.event_id).maybeSingle(),
+        registration.transaction_id
+            ? supabaseAdmin
+                .from("transactions")
+                .select("payment_id, payment_mode, manual_transaction_id")
+                .eq("id", registration.transaction_id)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+    ]);
 
-        // 404 rather than 403 for someone else's registration: registration
-        // numbers are `REG-<timestamp>`, so a distinguishable response would
-        // make them enumerable.
-        if (!registration) {
-            return res.status(404).json({ message: "Receipt not found" });
-        }
-
-        // The receipt is released only after admin approval.
-        if (!isReceiptEligible(registration.status)) {
-            return res.status(403).json({
-                message: "Receipt will be available once your registration is approved",
-                code: "RECEIPT_NOT_READY",
-                status: registration.status,
-            });
-        }
-
-        const [{ data: user }, { data: event }, { data: transaction }] = await Promise.all([
-            supabaseAdmin.from("users").select("first_name").eq("id", userId).maybeSingle(),
-            supabaseAdmin.from("events").select("name").eq("id", registration.event_id).maybeSingle(),
-            registration.transaction_id
-                ? supabaseAdmin
-                    .from("transactions")
-                    .select("payment_id, payment_mode, manual_transaction_id")
-                    .eq("id", registration.transaction_id)
-                    .maybeSingle()
-                : Promise.resolve({ data: null }),
-        ]);
-
-        const pdf = await generateReceiptPdf({
+    return {
+        details: {
             playerName: user?.first_name,
             eventName: event?.name,
             registrationNo: registration.registration_no,
@@ -1310,12 +1305,42 @@ export const downloadRegistrationReceipt = async (req, res) => {
                 || (registration.manual_transaction_id ? "manual" : "razorpay"),
             swapNotes: registration.swapNotes,
             cancelledNotes: registration.cancelledNotes,
-        });
+        },
+    };
+};
 
-        res.setHeader("Content-Type", "application/pdf");
-        res.setHeader("Content-Disposition", `attachment; filename="${receiptFilename(registration.registration_no)}"`);
-        res.setHeader("Content-Length", pdf.length);
-        res.send(pdf);
+export const sendPdf = (res, pdf, filename) => {
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Length", pdf.length);
+    res.send(pdf);
+};
+
+export const downloadRegistrationReceipt = async (req, res) => {
+    try {
+        const userId = req.user?.id;
+        const { registrationNo } = req.params;
+
+        if (!userId) return res.status(401).json({ message: "Unauthorized" });
+        if (!registrationNo) return res.status(400).json({ message: "Missing registration number" });
+
+        const { missing, notReady, details } = await loadReceiptDetails(registrationNo, userId);
+
+        // 404 rather than 403 for someone else's registration: registration
+        // numbers are `REG-<timestamp>`, so a distinguishable response would
+        // make them enumerable.
+        if (missing) {
+            return res.status(404).json({ message: "Receipt not found" });
+        }
+        if (notReady !== undefined) {
+            return res.status(403).json({
+                message: "Receipt will be available once your registration is approved",
+                code: "RECEIPT_NOT_READY",
+                status: notReady,
+            });
+        }
+
+        sendPdf(res, await generateReceiptPdf(details), receiptFilename(details.registrationNo));
     } catch (err) {
         console.error("Receipt download error:", err);
         res.status(500).json({ message: "Could not generate receipt" });

@@ -72,8 +72,9 @@ export const withRulesAcceptance = async (rows) => {
     }
     return list.map((row) => {
         const made = Date.parse(row.created_at);
+        // A coach / institute accepts for the players it enters.
         const at = forEntry.get(`${row.id}:${row.player_id}`)
-            || (byPlayer.get(`${row.event_id}:${row.player_id}`) || []).find((t) => Date.parse(t) <= made);
+            || (byPlayer.get(`${row.event_id}:${row.entered_by || row.player_id}`) || []).find((t) => Date.parse(t) <= made);
         return at ? { ...row, rules_accepted_at: at } : row;
     });
 };

@@ -42,13 +42,12 @@ const formatDate = (date) => {
  *   category, date, status, paymentId, paymentMode }
  * @returns {Promise<Buffer>} PDF bytes
  */
-export const generateReceiptPdf = async (details) => {
+const drawReceipt = async (doc, details) => {
     const {
         playerName, eventName, registrationNo, amount, category, date, status,
         paymentId, paymentMode, swapNotes, cancelledNotes,
     } = details;
 
-    const doc = new jsPDF({ unit: "pt", format: "a4" });
     const pageWidth = doc.internal.pageSize.getWidth();
     const margin = 48;
     const contentWidth = pageWidth - margin * 2;
@@ -145,6 +144,23 @@ export const generateReceiptPdf = async (details) => {
         doc.internal.pageSize.getHeight() - 36
     );
 
+};
+
+const newDocument = () => new jsPDF({ unit: "pt", format: "a4" });
+
+export const generateReceiptPdf = async (details) => {
+    const doc = newDocument();
+    await drawReceipt(doc, details);
+    return Buffer.from(doc.output("arraybuffer"));
+};
+
+/** Several receipts in one file, a page each: a coach's / institute's payment. */
+export const generateReceiptsPdf = async (list) => {
+    const doc = newDocument();
+    for (const [i, details] of list.entries()) {
+        if (i > 0) doc.addPage();
+        await drawReceipt(doc, details);
+    }
     return Buffer.from(doc.output("arraybuffer"));
 };
 

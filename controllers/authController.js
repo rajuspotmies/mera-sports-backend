@@ -5,6 +5,8 @@ import { supabaseAdmin } from "../config/supabaseClient.js";
 import { calculateAge, resolveAge } from "../utils/age.js";
 import { INDIAN_MOBILE_MESSAGE, cleanMobileDigits, normalizeIndianMobile } from "../utils/phone.js";
 import { getFamilyUsers, STORED_RELATION } from "../utils/family.js";
+import { clearAttempts, takeAttempt } from "../utils/attemptLimit.js";
+import { firstPassword, validDob } from "../utils/dobPassword.js";
 import { createNotification } from "../services/notificationService.js";
 import {
     mobileOtpSessionMatches,
@@ -20,6 +22,7 @@ import { uploadBase64 } from "../utils/uploadHelper.js";
 import { cleanFlatBuildingWing, cleanTshirtSize, normalizeGender } from "../utils/playerProfileFields.js";
 import { invalidateDashboardCache } from "../utils/dashboardCache.js";
 import { ACCOUNT_TYPES, accountFields, isMissingColumn } from "../utils/instituteAccounts.js";
+import { logProfileChanges } from "../utils/profileChangeLog.js";
 
 /* ================= FORGOT PASSWORD ================= */
 
@@ -400,14 +403,15 @@ export const verifyVerificationOtp = async (req, res) => {
 
         const { data: user } = await supabaseAdmin
             .from("users")
-            .select("email")
+            .select("email, mobile")
             .eq("id", userId)
             .maybeSingle();
 
         let verified = false;
 
         if (method === 'mobile') {
-            verified = await verifyMobileOtp(sessionId, otp);
+            // Only a code sent to this account's own number counts.
+            verified = mobileOtpSessionMatches(sessionId, user?.mobile) && await verifyMobileOtp(sessionId, otp);
         } else if (method === 'email') {
             verified = await verifyEmailOtp(user.email, otp);
         }
@@ -1561,5 +1565,174 @@ export const reapplyGoogleAdmin = async (req, res) => {
         res.status(500).json({ message: "Server error" });
     }
 };
+/* ================= SIGN IN OR REGISTER BY MOBILE OTP ================= */
 
+// The pop-up on the event page: a mobile number and a WhatsApp OTP. A number
+// with accounts signs in; a new number gives a name and gets an account.
 
+const OTP_WINDOW_SECONDS = 10 * 60;
+const OTP_MAX_SENDS = 5;
+// Wrong guesses per number, however many codes were requested.
+const OTP_MAX_TRIES = 6;
+const SIGNUP_TOKEN_TTL = "30m";
+const NEW_PASSWORD_NOTE = "Your date of birth (DDMMYYYY)";
+
+// POST /api/auth/otp/send  { mobile }
+export const sendSignInOtp = async (req, res) => {
+    try {
+        const mobile = normalizeIndianMobile(req.body?.mobile);
+        if (!mobile) return res.status(400).json({ success: false, message: INDIAN_MOBILE_MESSAGE });
+        if (!(await takeAttempt(`otp-send:${mobile}`, OTP_MAX_SENDS, OTP_WINDOW_SECONDS))) {
+            return res.status(429).json({ success: false, message: "Too many OTP requests for this number. Please try again in 10 minutes." });
+        }
+        const result = await sendMobileOtp(mobile);
+        res.json({ success: true, sessionId: result.sessionId, message: "OTP sent on WhatsApp" });
+    } catch (err) {
+        console.error("SIGN IN OTP SEND ERROR:", err.message);
+        res.status(500).json({ success: false, message: "Could not send the OTP. Check that this number is on WhatsApp." });
+    }
+};
+
+const playersOnMobile = async (mobile) => {
+    const { data, error } = await supabaseAdmin.from("users").select("*").eq("mobile", mobile).eq("role", "player");
+    if (error) throw error;
+    return data || [];
+};
+
+// POST /api/auth/otp/verify  { mobile, otp, sessionId }
+export const verifySignInOtp = async (req, res) => {
+    try {
+        const mobile = normalizeIndianMobile(req.body?.mobile);
+        const { otp, sessionId } = req.body || {};
+        if (!mobile) return res.status(400).json({ success: false, message: INDIAN_MOBILE_MESSAGE });
+        if (!otp || !mobileOtpSessionMatches(sessionId, mobile)) {
+            return res.status(400).json({ success: false, message: "This OTP was not sent to that mobile number. Please request a new OTP." });
+        }
+        if (!(await takeAttempt(`otp-try:${mobile}`, OTP_MAX_TRIES, OTP_WINDOW_SECONDS))) {
+            return res.status(429).json({ success: false, message: "Too many wrong attempts. Please try again in 10 minutes." });
+        }
+        if (!(await verifyMobileOtp(sessionId, String(otp)))) {
+            return res.status(400).json({ success: false, message: "Wrong or expired OTP." });
+        }
+        await clearAttempts(`otp-try:${mobile}`);
+
+        const matched = await playersOnMobile(mobile);
+        if (matched.length === 0) {
+            const signupToken = jwt.sign({ type: "otp_signup", mobile }, process.env.JWT_SECRET, { expiresIn: SIGNUP_TOKEN_TTL });
+            return res.json({ success: true, newPlayer: true, signupToken });
+        }
+
+        // Same set a password login on this number would offer.
+        const profiles = await expandFamilyProfiles(matched);
+        if (profiles.length > 1) {
+            const selectionToken = jwt.sign(
+                { type: 'profile_selection', ids: profiles.map(p => p.id) },
+                process.env.JWT_SECRET,
+                { expiresIn: PROFILE_SELECTION_TTL }
+            );
+            return res.json({ success: true, requiresProfileSelection: true, selectionToken, profiles: profiles.map(toProfileSummary) });
+        }
+        res.json(buildPlayerSession(profiles[0]));
+    } catch (err) {
+        console.error("SIGN IN OTP VERIFY ERROR:", err);
+        res.status(500).json({ success: false, message: "Verification failed. Please try again." });
+    }
+};
+
+const cleanName = (value) => String(value || "").replace(/\s+/g, " ").trim().slice(0, 60);
+
+// POST /api/auth/otp/register  { signupToken, firstName, lastName, gender, dob }
+export const registerByOtp = async (req, res) => {
+    try {
+        let decoded = null;
+        try { decoded = jwt.verify(String(req.body?.signupToken || ""), process.env.JWT_SECRET); } catch { /* refused below */ }
+        if (decoded?.type !== "otp_signup") {
+            return res.status(401).json({ success: false, message: "Your verification expired. Please request a new OTP." });
+        }
+        const firstName = cleanName(req.body.firstName);
+        const lastName = cleanName(req.body.lastName);
+        if (!firstName || !lastName) return res.status(400).json({ success: false, message: "Enter your first name and last name." });
+        const gender = normalizeGender(req.body.gender);
+        if (!gender) return res.status(400).json({ success: false, message: "Select the player's gender." });
+        const dob = validDob(req.body.dob);
+        if (!dob) return res.status(400).json({ success: false, message: "Enter a valid date of birth." });
+        const { mobile } = decoded;
+
+        // Locked with the other joins on this number, so a double tap cannot
+        // create two accounts.
+        const user = await withMobileLock(mobile, async () => {
+            if ((await playersOnMobile(mobile)).length > 0) return null;
+            const playerId = await getNextPlayerId();
+            const { data, error } = await supabaseAdmin
+                .from("users")
+                .insert({
+                    id: crypto.randomUUID(),
+                    player_id: playerId,
+                    first_name: firstName,
+                    last_name: lastName,
+                    name: `${firstName} ${lastName}`,
+                    mobile,
+                    gender,
+                    dob,
+                    age: calculateAge(dob),
+                    ...(await firstPassword({}, dob)),
+                    role: "player",
+                    // The OTP verified the number, as on the sign-up form.
+                    verification: "verified",
+                })
+                .select()
+                .maybeSingle();
+            if (error) throw error;
+            return data;
+        });
+        if (!user) return res.status(409).json({ success: false, message: "This number already has an account. Please sign in again." });
+
+        try {
+            await sendWelcomeWhatsApp(user.mobile, { name: user.name, playerId: user.player_id, password: NEW_PASSWORD_NOTE });
+        } catch (waErr) { console.error("Welcome WhatsApp Error:", waErr.message); }
+
+        res.json(buildPlayerSession(user));
+    } catch (err) {
+        console.error("OTP REGISTER ERROR:", err);
+        res.status(500).json({ success: false, message: "Registration failed. Please try again." });
+    }
+};
+
+// POST /api/auth/profile-basics  { gender?, dob? }
+// Fills in gender and date of birth once. A value already on file is never
+// changed here (only an admin can).
+export const saveProfileBasics = async (req, res) => {
+    try {
+        const { data: user, error } = await supabaseAdmin.from("users").select("*").eq("id", req.user.id).maybeSingle();
+        if (error) throw error;
+        if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+        const updates = {};
+        const { gender, dob } = req.body || {};
+        if (gender && !normalizeGender(user.gender)) {
+            const value = normalizeGender(gender);
+            if (!value) return res.status(400).json({ success: false, message: "Gender must be Male or Female" });
+            updates.gender = value;
+        }
+        if (dob && !user.dob) {
+            const text = validDob(dob);
+            if (!text) return res.status(400).json({ success: false, message: "Enter a valid date of birth." });
+            updates.dob = text;
+            updates.age = calculateAge(text);
+            Object.assign(updates, await firstPassword(user, text));
+        }
+
+        if (Object.keys(updates).length > 0) {
+            const { error: updateError } = await supabaseAdmin.from("users").update(updates).eq("id", user.id);
+            if (updateError) throw updateError;
+            await logProfileChanges({ userId: user.id, before: user, updates, by: { id: user.id, role: "player" }, source: "Player: first entry" });
+            const family = await getFamilyUsers(user.id);
+            await Promise.all([user.id, ...family.map(f => f.id)].map(id => invalidateDashboardCache(id)));
+        }
+        // passwordSet: this save is what gave the account its password.
+        res.json({ ...buildPlayerSession({ ...user, ...updates }), passwordSet: Boolean(updates.password) });
+    } catch (err) {
+        console.error("PROFILE BASICS ERROR:", err);
+        res.status(500).json({ success: false, message: "Could not save. Please try again." });
+    }
+};

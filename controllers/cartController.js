@@ -20,6 +20,7 @@ import { assertRulesAccepted, recordRulesAcceptance, rulesToAccept } from "../ut
 import {
     buildRegistrationRows, dispatchRegistrationSideEffects, invalidateDashboardsFor, validateRequestForUser,
 } from "./paymentController.js";
+import { assertPlayerDetails } from "../utils/eventPlayerDetails.js";
 
 const MAX_ITEMS = 30;
 // A recording that has not finished by now is taken to have crashed.
@@ -267,6 +268,7 @@ export const createCartOrder = async (req, res) => {
             const { fee, groups } = await validateRequestForUser(event, userId, { entries: list.map(entryOf) });
             const rules = req.body?.acceptedRules?.[String(event.id)];
             assertRulesAccepted(event, rules);
+            await assertPlayerDetails(event, userId);
             accepted.push({ event, rules });
             priced.push({ eventId: event.id, eventName: event.name, fee, groups });
         }

@@ -26,6 +26,7 @@ import {
     packEntriesIntoNotes,
     validateRegistrationEntries,
 } from "../utils/registrationRules.js";
+import { assertPlayerDetails } from "../utils/eventPlayerDetails.js";
 
 // These routes accept any signed token, so staff accounts must be turned away
 // explicitly. Listing staff roles (rather than requiring 'player') keeps older
@@ -407,6 +408,8 @@ export const validateRegistration = async (req, res) => {
         if (!event) return res.status(404).json({ message: "Event not found" });
 
         const { fee, groups } = await validateRequestForUser(event, userId, req.body);
+        // Continue and the cart's QR / free checkout come through here, before any money moves.
+        await assertPlayerDetails(event, userId);
         res.json({
             success: true,
             fee,
@@ -448,6 +451,7 @@ export const createRazorpayOrder = async (req, res) => {
         // loudly instead of mischarging.
         const { fee, groups } = await validateRequestForUser(event, userId, req.body);
         assertRulesAccepted(event, req.body.acceptedRules);
+        await assertPlayerDetails(event, userId);
         if (amount !== undefined && Math.round(Number(amount) * 100) !== Math.round(fee * 100)) {
             return res.status(400).json({ message: "Amount mismatch — please refresh the page and try again" });
         }
@@ -1011,6 +1015,7 @@ export const registerFree = async (req, res) => {
         try {
             ({ fee, groups } = await validateRequestForUser(event, userId, req.body));
             assertRulesAccepted(event, req.body.acceptedRules);
+            await assertPlayerDetails(event, userId);
         } catch (eligErr) {
             // A known rule failure (400 today; any 4xx later) is the player's to fix, not a server error.
             if (eligErr.statusCode >= 400 && eligErr.statusCode < 500) return res.status(eligErr.statusCode).json(badRequestBody(eligErr));

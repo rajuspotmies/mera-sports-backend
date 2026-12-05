@@ -6,6 +6,7 @@ import { PAYMENT_GATEWAYS, PAYMENT_SETTING_FIELDS, acceptsManual, normalizePayme
 import { invalidateEventAccessCache } from "../middleware/eventAccess.js";
 import { isCategoryDeadlinePassed } from "../utils/registrationWindow.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
+import { normalizePageOptions } from "../utils/eventPageOptions.js";
 import { allCategoriesFree, isActiveRegistrationStatus, tallyRegistrationEntries } from "../utils/registrationRules.js";
 import { loadCommunities, normalizeCommunityIds, normalizeInstituteNames, normalizeRestrictionMessage, resolveCommunityNames, validateCommunityIds } from "../utils/communityRestriction.js";
 import { MULTI_SPORT_VALUE, baseCategoryId, categoriesError, changeError, isMultiSport, normalizeSports, withSportNames } from "../utils/sportScope.js";
@@ -79,6 +80,9 @@ const EVENT_EDITABLE_FIELDS = [
     "cancellation_last_date",
     // Players must accept rules_and_regulations to register (utils/rulesAcceptance.js).
     "rules_acceptance_required",
+    // Yes/no settings: T-shirt, address, description, amenities, prize money,
+    // organised by (utils/eventPageOptions.js).
+    "page_options",
 ];
 // Who runs an event and its lifecycle status are the superadmin's call.
 const SUPERADMIN_ONLY_EVENT_FIELDS = ["assigned_admin_ids", "assigned_to", "status"];
@@ -94,6 +98,21 @@ const pickEventFields = (body, { superadmin, includePayment }) => {
         if (Object.prototype.hasOwnProperty.call(body || {}, field)) picked[field] = body[field];
     }
     return picked;
+};
+
+// Cleans fields.page_options in place and uploads a new organiser logo.
+// Returns an error message to send as a 400, or null.
+const applyPageOptions = async (fields) => {
+    if (!Object.prototype.hasOwnProperty.call(fields, "page_options")) return null;
+    const { value, error } = normalizePageOptions(fields.page_options);
+    if (error) return error;
+    if (value?.organiser?.logo?.startsWith("data:")) {
+        const url = await uploadBase64(value.organiser.logo, "event-assets", "organisers");
+        if (!url) return "The organiser logo could not be uploaded. Please try again.";
+        value.organiser.logo = url;
+    }
+    fields.page_options = value;
+    return null;
 };
 
 // Normalises community-restriction fields in-place on `fields` (a picked create
@@ -351,6 +370,7 @@ export const getEventDetails = async (req, res) => {
         eventData.allowed_community_ids = normalizeCommunityIds(eventData.allowed_community_ids);
         eventData.community_restriction_message = eventData.community_restriction_message || null;
         eventData.registration_message = eventData.registration_message || null;
+        eventData.page_options = eventData.page_options || null;
         // Events from before the column existed read as "off".
         eventData.single_category_only = eventData.single_category_only === true;
         eventData.age_by_event_year = eventData.age_by_event_year === true;
@@ -477,6 +497,10 @@ export const createEvent = async (req, res) => {
         else delete pickedFields.rules_acceptance_required;
         const communityError = await applyCommunityRestriction(pickedFields);
         if (communityError) return res.status(400).json({ message: communityError });
+        // Nothing switched on = leave the column alone.
+        if (!pickedFields.page_options) delete pickedFields.page_options;
+        const pageOptionsError = await applyPageOptions(pickedFields);
+        if (pageOptionsError) return res.status(400).json({ message: pageOptionsError });
 
         const { data, error } = await supabaseAdmin.from('events').insert({
             name, sport, start_date, created_by,
@@ -750,6 +774,8 @@ export const updateEvent = async (req, res) => {
         }
         const communityError = await applyCommunityRestriction(updates, currentCommunity);
         if (communityError) return res.status(400).json({ message: communityError });
+        const pageOptionsError = await applyPageOptions(updates);
+        if (pageOptionsError) return res.status(400).json({ message: pageOptionsError });
 
         if (isSuperAdmin && (updates.hasOwnProperty('payment_gateway') || updates.hasOwnProperty('payment_qr_image'))) {
             if (updates.hasOwnProperty('payment_gateway') && !PAYMENT_GATEWAYS.includes(updates.payment_gateway)) {

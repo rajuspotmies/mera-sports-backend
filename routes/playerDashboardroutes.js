@@ -15,6 +15,7 @@ import { cancelMyEntry, getMyEntry, replaceMyPlayer } from "../controllers/playe
 import { acceptRequest, declineRequest, listMyRequests, withdrawRequest } from "../controllers/registrationRequestController.js";
 import { acceptRosterInvitation, declineRosterInvitation, listRosterInvitations } from "../controllers/instituteRosterController.js";
 import { verifyPlayer } from "../middleware/rbacMiddleware.js";
+import { getEventDetailsForPlayer, listMyTshirts, saveEventDetailsForPlayer } from "../controllers/playerDetailsController.js";
 
 // ── Size limits ──
 const MAX_VIDEO_SIZE = 6 * 1024 * 1024;  // 6 MB per video
@@ -41,6 +42,10 @@ const upload = multer({
 const router = express.Router();
 
 router.get("/dashboard", verifyPlayer, getPlayerDashboard);
+// What an event asks a player for: T-shirt size and address details.
+router.get("/events/:eventId/details", verifyPlayer, getEventDetailsForPlayer);
+router.post("/events/:eventId/details", verifyPlayer, saveEventDetailsForPlayer);
+router.get("/tshirts", verifyPlayer, listMyTshirts);
 router.post("/check-conflict", verifyPlayer, checkConflict);
 router.post("/check-password", verifyPlayer, checkPassword);
 router.put("/update-profile", verifyPlayer, updateProfile);

@@ -13,7 +13,10 @@ import { INDIAN_MOBILE_MESSAGE, cleanMobileDigits, normalizeIndianMobile } from 
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { cleanFlatBuildingWing, cleanTshirtSize, normalizeGender } from "../utils/playerProfileFields.js";
 import { getFamily, getFamilyUsers, inSameFamily, leaveFamily, STORED_RELATION } from "../utils/family.js";
+import { firstPassword, validDob, dobPassword as defaultPassword } from "../utils/dobPassword.js";
 import { loadEntryHistory } from "../utils/entryHistory.js";
+import { ADDRESS_DETAILS } from "../utils/eventPlayerDetails.js";
+import { logProfileChanges } from "../utils/profileChangeLog.js";
 
 /* ================= FAMILY VIEW HELPERS ================= */
 
@@ -304,6 +307,8 @@ export const checkPassword = async (req, res) => {
         if (!currentPassword) return res.status(400).json({ message: "Password required" });
         const { data: user } = await supabaseAdmin.from("users").select("password").eq("id", req.user.id).maybeSingle();
         if (!user) return res.status(401).json({ correct: false, message: "User not found" });
+        // Accounts created by mobile OTP have no password until one is set.
+        if (!user.password) return res.status(401).json({ correct: false, message: "No password yet. It becomes your date of birth (DDMMYYYY) once you add it." });
 
         const isMatch = await bcrypt.compare(currentPassword, user.password);
         if (!isMatch) return res.status(401).json({ correct: false, message: "Incorrect password" });
@@ -316,7 +321,7 @@ export const checkPassword = async (req, res) => {
 export const updateProfile = async (req, res) => {
     try {
         const userId = req.user.id;
-        const { email, mobile: rawMobile, photos, apartment, street, flat_building_wing, tshirt_size, city, state, pincode, country, gender, first_name, last_name } = req.body;
+        const { email, mobile: rawMobile, photos, apartment, street, flat_building_wing, tshirt_size, city, state, pincode, country, gender, dob, first_name, last_name, corporate_name, institution_name } = req.body;
 
         const { data: currentUser, error: fetchError } = await supabaseAdmin.from("users").select("*").eq("id", userId).maybeSingle();
         if (fetchError || !currentUser) return res.status(404).json({ message: "User not found" });
@@ -334,9 +339,27 @@ export const updateProfile = async (req, res) => {
             }
         }
 
+        // Gender and date of birth decide which categories a player may enter.
+        // Filling in a missing one is free; changing one needs an OTP, and
+        // every change is recorded (profile_change_log).
+        const storedGender = normalizeGender(currentUser.gender);
+        let newGender = null;
+        if (gender && gender !== currentUser.gender) {
+            const value = normalizeGender(gender);
+            if (!value) return res.status(400).json({ message: "Gender must be Male or Female" });
+            if (value !== storedGender) newGender = value;
+        }
+        const storedDob = currentUser.dob ? String(currentUser.dob).slice(0, 10) : "";
+        let newDob = null;
+        if (dob && String(dob).slice(0, 10) !== storedDob) {
+            newDob = validDob(dob);
+            if (!newDob) return res.status(400).json({ message: "Enter a valid date of birth." });
+        }
+        const changesIdentity = Boolean((newGender && storedGender) || (newDob && storedDob));
+
         // currentUser.email is null for members added without one; reading
         // .toLowerCase() off it crashed the save the first time they typed one.
-        const isSensitiveChange = (email && email.toLowerCase().trim() !== (currentUser.email || "").toLowerCase().trim()) || (mobile && mobile !== currentUser.mobile);
+        const isSensitiveChange = changesIdentity || (email && email.toLowerCase().trim() !== (currentUser.email || "").toLowerCase().trim()) || (mobile && mobile !== currentUser.mobile);
 
         if (isSensitiveChange) {
             const token = req.headers['x-verification-token'];
@@ -370,13 +393,14 @@ export const updateProfile = async (req, res) => {
             photoUrl = await uploadBase64(photos, 'player-photos');
         }
 
-        // Gender can be filled in once, by accounts made before signup required
-        // it. After that it is fixed here: category eligibility depends on it,
-        // so changing it goes through an admin, not the player.
-        let nextGender = currentUser.gender;
-        if (!normalizeGender(currentUser.gender) && gender) {
-            nextGender = normalizeGender(gender);
-            if (!nextGender) return res.status(400).json({ message: "Gender must be Male or Female" });
+        // A password that is still the default (the old date of birth) follows
+        // the new one; a password the player chose is left alone.
+        let passwordUpdate = {};
+        if (newDob) {
+            const stillDefault = currentUser.password && storedDob && await bcrypt.compare(defaultPassword(storedDob), currentUser.password);
+            passwordUpdate = stillDefault
+                ? { password: await bcrypt.hash(defaultPassword(newDob), 12) }
+                : await firstPassword(currentUser, newDob);
         }
 
         const updates = {
@@ -390,20 +414,27 @@ export const updateProfile = async (req, res) => {
             state: state !== undefined ? state : currentUser.state,
             pincode: pincode !== undefined ? pincode : currentUser.pincode,
             country: country !== undefined ? country : currentUser.country,
-            gender: nextGender,
+            gender: newGender || currentUser.gender,
+            ...(newDob ? { dob: newDob, age: calculateAge(newDob), ...passwordUpdate } : {}),
             photos: photoUrl || currentUser.photos,
             // Only written when the client sent them, so a database without the
             // columns still accepts every other profile edit.
             ...(flat_building_wing !== undefined ? { flat_building_wing: cleanFlatBuildingWing(flat_building_wing) } : {}),
-            ...(tshirt_size !== undefined ? { tshirt_size: cleanTshirtSize(tshirt_size) } : {})
+            ...(tshirt_size !== undefined ? { tshirt_size: cleanTshirtSize(tshirt_size) } : {}),
+            ...(corporate_name !== undefined && "corporate_name" in currentUser ? { corporate_name: ADDRESS_DETAILS.corporate.clean(corporate_name) } : {}),
+            ...(institution_name !== undefined && "institution_name" in currentUser ? { institution_name: ADDRESS_DETAILS.institution.clean(institution_name) } : {})
         };
 
         const { data: updatedPlayer, error } = await supabaseAdmin.from("users").update(updates).eq("id", userId).select();
         if (error) throw error;
+        await logProfileChanges({
+            userId, before: currentUser, updates, by: { id: userId, role: "player" },
+            source: changesIdentity ? "Player: Edit Profile (OTP verified)" : "Player: first entry",
+        });
 
         // Name and photo also show in the rest of the family's Family tab.
         await invalidateFamilyDashboards((family || await getFamily(userId)).ids);
-        res.json({ success: true, player: withResolvedAge(updatedPlayer?.[0] || updates), message: "Profile updated" });
+        res.json({ success: true, player: withResolvedAge(updatedPlayer?.[0] || updates), message: "Profile updated", passwordIsDob: Boolean(passwordUpdate.password) });
 
     } catch (err) {
         console.error("UPDATE ERROR:", err);
@@ -425,6 +456,7 @@ export const changePassword = async (req, res) => {
         } catch (e) { return res.status(403).json({ message: "Invalid token" }); }
 
         const { data: user } = await supabaseAdmin.from("users").select("password").eq("id", req.user.id).maybeSingle();
+        if (user && !user.password) return res.status(400).json({ message: "No password yet. It becomes your date of birth (DDMMYYYY) once you add it." });
         let isMatch;
         try {
             isMatch = await bcrypt.compare(currentPassword, user.password);
@@ -510,7 +542,7 @@ const FAMILY_ONLY_MESSAGE = "That player is not in your family.";
 const GENDER_VALUES_MESSAGE = "Gender must be Male or Female";
 
 const IDENTITY_LOCKED_MESSAGE = (field) =>
-    `A player's ${field} can't be changed once it is set. If it is wrong, please contact the organisers to correct it.`;
+    `A player's ${field} can't be changed here once set. Switch to their profile and use Edit Profile (an OTP is needed).`;
 
 /** Default password: the date of birth as DDMMYYYY. */
 const dobPassword = (dob) => {
@@ -652,7 +684,7 @@ export const updateFamilyMember = async (req, res) => {
         }
 
         const { data: member, error: memberError } = await supabaseAdmin
-            .from("users").select("email, dob, gender").eq("id", familyMemberId).maybeSingle();
+            .from("users").select("email, dob, age, gender, password").eq("id", familyMemberId).maybeSingle();
         if (memberError) throw memberError;
         if (!member) return res.status(404).json({ message: "Family member not found" });
 
@@ -713,6 +745,7 @@ export const updateFamilyMember = async (req, res) => {
             }
             updateData.dob = dob;
             updateData.age = age;
+            Object.assign(updateData, await firstPassword(member, dob));
         }
         if (gender && !storedGender) {
             if (!normalizeGender(gender)) return res.status(400).json({ message: GENDER_VALUES_MESSAGE });
@@ -737,6 +770,7 @@ export const updateFamilyMember = async (req, res) => {
             .maybeSingle();
 
         if (updateError) throw updateError;
+        await logProfileChanges({ userId: familyMemberId, before: member, updates: updateData, by: { id: userId, role: "player" }, source: "Family member: first entry" });
 
         await invalidateFamilyDashboards(familyIds);
         res.json({ success: true, familyMember: toFamilyMember(updatedUser) });

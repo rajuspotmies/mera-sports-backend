@@ -12,6 +12,7 @@ import { withRulesAcceptance } from "../utils/rulesAcceptance.js";
 import { withChangeNotes, withPaymentChangeNotes } from "../utils/adminChangeNotes.js";
 import { loadEnteredBy, withEnteredBy } from "../utils/enteredBy.js";
 import { sendEntrySummary } from "../utils/accountEntrySummary.js";
+import { withPlayerDetails } from "../utils/eventPlayerDetails.js";
 
 // Fire-and-forget WhatsApp status update to the registration's player
 const notifyRegistrationStatusWhatsApp = (playerId, eventName, registrationNo, status) => {
@@ -303,7 +304,7 @@ export const getRegistrations = async (req, res) => {
 
             await attachMemberPlayerCodes(registrations);
             const summary = await summarizeRegistrations({ eventIds, eventId, search, category, apartment });
-            return res.json({ success: true, registrations: await withChangeNotes(await withRulesAcceptance(await withEnteredBy(registrations))), total_count: matchedIds.length, summary });
+            return res.json({ success: true, registrations: await withPlayerDetails(await withChangeNotes(await withRulesAcceptance(await withEnteredBy(registrations)))), total_count: matchedIds.length, summary });
         }
 
         let query = applyRegistrationScope(
@@ -325,7 +326,7 @@ export const getRegistrations = async (req, res) => {
         // The summary is for the paged list page only; the event page (no page
         // param) loads every row and does not need it.
         const summary = pageNum ? await summarizeRegistrations({ eventIds, eventId, search, category, apartment }) : undefined;
-        res.json({ success: true, registrations: await withChangeNotes(await withRulesAcceptance(await withEnteredBy(registrations))), total_count: count, ...(summary ? { summary } : {}) });
+        res.json({ success: true, registrations: await withPlayerDetails(await withChangeNotes(await withRulesAcceptance(await withEnteredBy(registrations)))), total_count: count, ...(summary ? { summary } : {}) });
     } catch (err) {
         console.error("ADMIN REGISTRATIONS ERROR:", err);
         res.status(500).json({ message: "Failed to fetch registrations" });

@@ -13,6 +13,7 @@ import { calculateAge } from "../utils/age.js";
 import { invalidateDashboardCache } from "../utils/dashboardCache.js";
 import { accountFields, accountNameOf, hasRoster } from "../utils/instituteAccounts.js";
 import { normalizeGender } from "../utils/playerProfileFields.js";
+import { logProfileChanges } from "../utils/profileChangeLog.js";
 
 const PLAYER_FIELDS = "id, player_id, first_name, last_name, dob, gender, mobile, email, aadhaar, apartment, street, city, state, pincode, country, institute_name, role, created_at";
 
@@ -248,6 +249,7 @@ export const updateRosterPlayer = handle("UPDATE ROSTER PLAYER", async (req, res
         updates.name = `${updates.first_name ?? player.first_name ?? ""} ${(updates.last_name !== undefined ? updates.last_name : player.last_name) ?? ""}`.trim();
     }
     await read(supabaseAdmin.from("users").update(updates).eq("id", player.id).eq("role", "player"));
+    await logProfileChanges({ userId: player.id, before: player, updates, by: { id: req.user.id, role: "coach / institute" }, source: "Coach / institute player list" });
     await invalidateDashboardCache(player.id);
     return res.json({ success: true, message: "Player updated." });
 });

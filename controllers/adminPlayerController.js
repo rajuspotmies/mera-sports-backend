@@ -6,6 +6,8 @@ import { invalidateDashboardCache } from "../utils/dashboardCache.js";
 import { normalizeGender } from "../utils/playerProfileFields.js";
 import { withEnteredSports } from "../utils/sportScope.js";
 import { sortBySearchRank } from "../utils/searchRank.js";
+import { firstPassword } from "../utils/dobPassword.js";
+import { logProfileChanges } from "../utils/profileChangeLog.js";
 
 // Strip PostgREST filter-syntax chars and the % wildcard (it would match every
 // row). "_" is kept: as a LIKE wildcard it still matches a literal underscore,
@@ -330,7 +332,7 @@ const cleanDob = (value) => {
 //  - dob wins: whenever the row has one, age is recomputed from it and any
 //    age sent alongside is ignored (resolveAge reads dob first anyway).
 //  - age alone is only accepted for an account with no dob on file.
-//  - The password is left alone even though the default one is the DOB: the
+//  - An existing password is left alone even though the default one is the DOB: the
 //    player may still be using the old default, and changing it here would
 //    lock them out without telling them.
 // Existing registrations are not re-checked against the new values.
@@ -341,7 +343,7 @@ export const updatePlayerProfile = async (req, res) => {
         if (!isUuid(id)) return res.status(404).json({ success: false, message: "Player not found" });
 
         const { data: player, error: fetchError } = await supabaseAdmin
-            .from("users").select("id, dob, age, gender").eq("id", id).eq("role", "player").maybeSingle();
+            .from("users").select("id, dob, age, gender, password").eq("id", id).eq("role", "player").maybeSingle();
         if (fetchError) throw fetchError;
         if (!player) return res.status(404).json({ success: false, message: "Player not found" });
 
@@ -358,6 +360,8 @@ export const updatePlayerProfile = async (req, res) => {
             if (!dob) return res.status(400).json({ success: false, message: "Enter a valid date of birth (not in the future)" });
             updates.dob = dob;
             updates.age = calculateAge(dob);
+            // Only an account that has none yet (created by mobile OTP).
+            Object.assign(updates, await firstPassword(player, dob));
         } else if (body.age !== undefined) {
             if (player.dob) {
                 return res.status(400).json({ success: false, message: "Age follows the date of birth. Change the date of birth instead." });
@@ -376,6 +380,7 @@ export const updatePlayerProfile = async (req, res) => {
         const { data: updated, error: updateError } = await supabaseAdmin
             .from("users").update(updates).eq("id", id).select("id, dob, age, gender").maybeSingle();
         if (updateError) throw updateError;
+        await logProfileChanges({ userId: id, before: player, updates, by: { id: req.user.id, role: req.user.role }, source: "Admin panel" });
 
         // The player's dashboard shows these, and so do the dashboards of
         // everyone in their family (members are listed with age and gender).

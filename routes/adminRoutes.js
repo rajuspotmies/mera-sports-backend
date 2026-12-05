@@ -59,6 +59,7 @@ import { adminCancelEntry, approveRequest, listEventRequests, rejectRequest } fr
 import { fromBody, fromQuery, fromRow, requireEventAccess } from "../middleware/eventAccess.js";
 import { requirePermission, requireSuperAdmin, verifyAdmin } from "../middleware/rbacMiddleware.js";
 import { categoryScope } from "../middleware/sportCategoryScope.js";
+import { listProfileChanges } from "../controllers/profileChangeController.js";
 
 const router = express.Router();
 
@@ -115,6 +116,7 @@ router.get("/players", verifyAdmin, listPlayersForRole);
 router.get("/players/:id", verifyAdmin, getPlayerDetailsForRole);
 // Age & Gender tab: super admins, and admins a super admin granted it to.
 router.patch("/players/:id/profile", verifyAdmin, requirePermission("player_profiles"), updatePlayerProfileForRole);
+router.get("/profile-changes", verifyAdmin, requirePermission("player_profiles"), listProfileChanges);
 
 /* ================= SETTINGS ================= */
 router.get("/settings", verifyAdmin, getSettings);

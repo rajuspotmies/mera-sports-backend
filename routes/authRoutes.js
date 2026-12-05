@@ -21,7 +21,11 @@ import {
     resetPassword,
     sendForgotPasswordOtp,
     sendInstituteForgotPasswordOtp,
-    verifyForgotPasswordOtp
+    verifyForgotPasswordOtp,
+    registerByOtp,
+    saveProfileBasics,
+    sendSignInOtp,
+    verifySignInOtp
 } from "../controllers/authController.js";
 import { verifyPlayer } from "../middleware/rbacMiddleware.js";
 
@@ -57,6 +61,12 @@ router.post("/login/select-profile", selectLoginProfile);
 // In-app family switch: the profiles this session may open, and opening one.
 router.get("/family-profiles", verifyPlayer, getSwitchableProfiles);
 router.post("/switch-profile", verifyPlayer, switchProfile);
+
+/* ================= SIGN IN OR REGISTER BY MOBILE OTP ================= */
+router.post("/otp/send", sendSignInOtp);
+router.post("/otp/verify", verifySignInOtp);
+router.post("/otp/register", registerByOtp);
+router.post("/profile-basics", verifyPlayer, saveProfileBasics);
 
 /* ================= ADMIN AUTH ================= */
 router.post("/register-admin", registerAdmin);

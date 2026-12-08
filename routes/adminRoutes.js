@@ -42,6 +42,9 @@ import {
 } from "../controllers/adminPlayerController.js";
 import { getDashboardStatsForRole } from "../controllers/adminDashboardController.js";
 import { getCoachEntryReport } from "../controllers/coachEntryReportController.js";
+import {
+    approveEntryRefund, listEntryRefunds, markEntryRefunded, rejectEntryRefund, retryEntryRefund
+} from "../controllers/entryRefundController.js";
 import { getPlayerDetailsForRole, listPlayersForRole, updatePlayerProfileForRole } from "../controllers/adminScopedController.js";
 import {
     getBroadcastAudience,
@@ -130,6 +133,12 @@ router.get("/registrations/filters", verifyAdmin, getRegistrationFilters);
 router.get("/transactions", verifyAdmin, getTransactions);
 // Entries made by coaches / institute heads (report, same event scope as transactions)
 router.get("/coach-entries", verifyAdmin, getCoachEntryReport);
+// Their cancellation requests and the refunds
+router.get("/entry-refunds", verifyAdmin, listEntryRefunds);
+router.post("/entry-refunds/:id/approve", verifyAdmin, requireEventAccess(fromRow("entry_refunds")), approveEntryRefund);
+router.post("/entry-refunds/:id/reject", verifyAdmin, requireEventAccess(fromRow("entry_refunds")), rejectEntryRefund);
+router.post("/entry-refunds/:id/retry", verifyAdmin, requireEventAccess(fromRow("entry_refunds")), retryEntryRefund);
+router.post("/entry-refunds/:id/mark-refunded", verifyAdmin, requireEventAccess(fromRow("entry_refunds")), markEntryRefunded);
 
 /* ================= TRANSACTION ACTIONS ================= */
 router.put("/transactions/:id/verify", verifyAdmin, registrationEvent, verifyTransaction);

@@ -26,6 +26,7 @@ import {
     uploadEntryDocument,
     verifyEntryPayment
 } from "../controllers/instituteEntryController.js";
+import { requestCancellations, withdrawCancellation } from "../controllers/entryRefundController.js";
 import { verifyInstitute } from "../middleware/rbacMiddleware.js";
 
 const router = express.Router();
@@ -61,6 +62,8 @@ router.post("/entries/options", verifyInstitute, getEntryOptions);
 router.post("/entries/quote", verifyInstitute, quoteEntries);
 router.post("/entries/document", verifyInstitute, uploadEntryDocument);
 router.post("/entries/qr", verifyInstitute, submitQrEntries);
+router.post("/entries/cancel", verifyInstitute, requestCancellations);
+router.post("/entries/cancel/:id/withdraw", verifyInstitute, withdrawCancellation);
 router.post("/entries/order", verifyInstitute, createEntryOrder);
 router.post("/entries/verify", verifyInstitute, verifyEntryPayment);
 router.get("/entries/order/:orderId", verifyInstitute, getEntryOrderStatus);

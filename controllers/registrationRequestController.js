@@ -10,6 +10,7 @@
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { createNotification } from "../services/notificationService.js";
 import { cancelEntry } from "../utils/entryCancel.js";
+import { hasRefunds } from "../utils/entryRefunds.js";
 import { assertCanReplace } from "../utils/registrationReplace.js";
 import { badRequestBody } from "../utils/registrationRules.js";
 import { assertRulesAccepted, recordRulesAcceptance, rulesToAccept } from "../utils/rulesAcceptance.js";
@@ -394,6 +395,15 @@ export const adminCancelEntry = async (req, res) => {
             .eq("id", req.params.id).maybeSingle();
         if (error) throw error;
         if (!reg) return refuse(res, 404, "NOT_FOUND", "Registration not found");
+        // A coach's / institute's request carries the refund: answer that instead.
+        if (await hasRefunds()) {
+            const { data: asked, error: askedError } = await supabaseAdmin
+                .from("entry_refunds").select("id").eq("registration_id", reg.id).eq("status", "requested").limit(1);
+            if (askedError) throw askedError;
+            if (asked?.length) {
+                return refuse(res, 409, "REQUEST_PENDING", "The coach / institute has asked to cancel this entry. Approve it under Institute / Coach Entries, Cancellations & refunds, so the refund is recorded.");
+            }
+        }
         const [{ data: event, error: eventError }, { data: team, error: teamError }] = await Promise.all([
             supabaseAdmin.from("events").select("*").eq("id", reg.event_id).maybeSingle(),
             reg.team_id

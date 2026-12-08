@@ -155,7 +155,7 @@ export const approveStudentImport = async (req, res) => {
 
         if (approvalError || !approval) throw approvalError || new Error("Approval record not found");
 
-        res.json({ success: true, message: "Bulk import request approved successfully. The Institute can now finalize the import." });
+        res.json({ success: true, message: "Bulk import request approved successfully. The institute / coach can now finalize the import." });
     } catch (err) {
         console.error("APPROVE STUDENT IMPORT ERROR:", err);
         res.status(500).json({ message: "Failed to approve bulk student import" });
@@ -249,7 +249,7 @@ export const approveInstitute = async (req, res) => {
             .eq("id", id);
 
         if (error) throw error;
-        res.json({ success: true, message: "Institute approved successfully" });
+        res.json({ success: true, message: "Institute / coach approved successfully" });
     } catch (err) {
         console.error("APPROVE INSTITUTE ERROR:", err);
         res.status(500).json({ message: "Failed to approve institute" });
@@ -266,7 +266,7 @@ export const rejectInstitute = async (req, res) => {
             .eq("id", id);
 
         if (error) throw error;
-        res.json({ success: true, message: "Institute rejected successfully" });
+        res.json({ success: true, message: "Institute / coach rejected successfully" });
     } catch (err) {
         console.error("REJECT INSTITUTE ERROR:", err);
         res.status(500).json({ message: "Failed to reject institute" });

@@ -7,7 +7,7 @@ import { invalidateEventAccessCache } from "../middleware/eventAccess.js";
 import { isCategoryDeadlinePassed } from "../utils/registrationWindow.js";
 import { uploadBase64 } from "../utils/uploadHelper.js";
 import { normalizePageOptions } from "../utils/eventPageOptions.js";
-import { allCategoriesFree, isActiveRegistrationStatus, tallyRegistrationEntries } from "../utils/registrationRules.js";
+import { INACTIVE_STATUS_FILTER, allCategoriesFree, isActiveRegistrationStatus, tallyRegistrationEntries } from "../utils/registrationRules.js";
 import { loadCommunities, normalizeCommunityIds, normalizeInstituteNames, normalizeRestrictionMessage, resolveCommunityNames, validateCommunityIds } from "../utils/communityRestriction.js";
 import { MULTI_SPORT_VALUE, baseCategoryId, categoriesError, changeError, isMultiSport, normalizeSports, withSportNames } from "../utils/sportScope.js";
 
@@ -78,12 +78,27 @@ const EVENT_EDITABLE_FIELDS = [
     // Count age groups in the event's year instead of the registration year (registrationRules.eventAgeYear).
     "age_by_event_year",
     "cancellation_last_date",
+    // Coaches / institutes may ask to cancel, and what is kept back (utils/entryRefunds.js).
+    "institute_cancel_enabled", "cancel_deduction_percent",
     // Players must accept rules_and_regulations to register (utils/rulesAcceptance.js).
     "rules_acceptance_required",
     // Yes/no settings: T-shirt, address, description, amenities, prize money,
     // organised by (utils/eventPageOptions.js).
     "page_options",
 ];
+// Cleans the two refund settings in place. Returns a 400 message, or null.
+const applyRefundSettings = (fields) => {
+    if (Object.prototype.hasOwnProperty.call(fields, "institute_cancel_enabled")) {
+        fields.institute_cancel_enabled = fields.institute_cancel_enabled === true;
+    }
+    if (Object.prototype.hasOwnProperty.call(fields, "cancel_deduction_percent")) {
+        const percent = Number(fields.cancel_deduction_percent || 0);
+        if (!(percent >= 0 && percent <= 100)) return "The refund deduction must be between 0 and 100 percent.";
+        fields.cancel_deduction_percent = percent;
+    }
+    return null;
+};
+
 // Who runs an event and its lifecycle status are the superadmin's call.
 const SUPERADMIN_ONLY_EVENT_FIELDS = ["assigned_admin_ids", "assigned_to", "status"];
 
@@ -330,15 +345,11 @@ export const getEventDetails = async (req, res) => {
 
         // assigned admins, news and registration stats are independent of each
         // other — fetch them in one parallel batch instead of 3 sequential calls.
-        const [assignedAdmins, { data: newsData }, { data: regStats }, { count: allRegCount }] = await Promise.all([
+        const [assignedAdmins, { data: newsData }, { data: regStats }] = await Promise.all([
             loadAssignedAdminsForEvent(internalEventId),
             supabaseAdmin.from('event_news').select('*').eq('event_id', internalEventId).order('created_at', { ascending: false }),
             // Every row: tallyRegistrationEntries splits active from rejected.
             supabaseAdmin.from("event_registrations").select("categories, status, team_id, player_id").eq("event_id", internalEventId),
-            // Unfiltered row count — the stats above deliberately skip rejected
-            // registrations, but deletion must consider *every* row it would
-            // cascade away, so the admin UI needs the raw number too.
-            supabaseAdmin.from("event_registrations").select("id", { count: "exact", head: true }).eq("event_id", internalEventId),
         ]);
 
         if (assignedAdmins.length > 0) { 
@@ -402,9 +413,9 @@ export const getEventDetails = async (req, res) => {
         eventData.total_players_count = new Set(
             (regStats || []).filter(r => isActiveRegistrationStatus(r.status)).map(r => r.player_id).filter(Boolean)
         ).size;
-        // Every registration row, rejected ones included. The admin hub gates the
-        // "Delete Event" button on this — see the matching guard in deleteEvent().
-        eventData.all_registrations_count = allRegCount || 0;
+        // Active registration rows. The admin hub gates the "Delete Event" button
+        // on this — see the matching guard in deleteEvent().
+        eventData.all_registrations_count = (regStats || []).filter(r => isActiveRegistrationStatus(r.status)).length;
 
         await cacheSet(cacheKey, eventData, 60); // 60s TTL
         res.json({ success: true, event: eventData });
@@ -501,6 +512,8 @@ export const createEvent = async (req, res) => {
         if (!pickedFields.page_options) delete pickedFields.page_options;
         const pageOptionsError = await applyPageOptions(pickedFields);
         if (pageOptionsError) return res.status(400).json({ message: pageOptionsError });
+        const refundError = applyRefundSettings(pickedFields);
+        if (refundError) return res.status(400).json({ message: refundError });
 
         const { data, error } = await supabaseAdmin.from('events').insert({
             name, sport, start_date, created_by,
@@ -776,6 +789,8 @@ export const updateEvent = async (req, res) => {
         if (communityError) return res.status(400).json({ message: communityError });
         const pageOptionsError = await applyPageOptions(updates);
         if (pageOptionsError) return res.status(400).json({ message: pageOptionsError });
+        const refundError = applyRefundSettings(updates);
+        if (refundError) return res.status(400).json({ message: refundError });
 
         if (isSuperAdmin && (updates.hasOwnProperty('payment_gateway') || updates.hasOwnProperty('payment_qr_image'))) {
             if (updates.hasOwnProperty('payment_gateway') && !PAYMENT_GATEWAYS.includes(updates.payment_gateway)) {
@@ -973,22 +988,24 @@ export const deleteEvent = async (req, res) => {
     try {
         const { id } = req.params;
 
-        // An event with registrations must never be deleted — the cascade below
-        // would wipe the players' entries and their payment linkage with no
-        // recovery path. The admin UI disables the button, but the 60s event
-        // cache can hand out a stale count and the endpoint is reachable
-        // directly, so this is the authoritative check.
+        // An event with active registrations must never be deleted — the cascade
+        // below would wipe the players' entries and their payment linkage with no
+        // recovery path. Cancelled and rejected entries do not block it. The admin
+        // UI disables the button, but the 60s event cache can hand out a stale
+        // count and the endpoint is reachable directly, so this is the
+        // authoritative check.
         const { count: registrationCount, error: countError } = await supabaseAdmin
             .from('event_registrations')
             .select('id', { count: 'exact', head: true })
-            .eq('event_id', id);
+            .eq('event_id', id)
+            .or(`status.is.null,status.not.in.${INACTIVE_STATUS_FILTER}`);
         if (countError) throw countError;
 
         if (registrationCount > 0) {
             return res.status(409).json({
                 success: false,
                 registrations_count: registrationCount,
-                message: `Cannot delete this event — ${registrationCount} registration${registrationCount === 1 ? '' : 's'} already exist. Remove the registrations first.`,
+                message: `Cannot delete this event — ${registrationCount} active registration${registrationCount === 1 ? '' : 's'}. Cancel or reject ${registrationCount === 1 ? 'it' : 'them'} first.`,
             });
         }
 

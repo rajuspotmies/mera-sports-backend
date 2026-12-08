@@ -59,9 +59,10 @@ const httpError = (message, code, statusCode) => Object.assign(new Error(message
  * @param {string} args.reason
  * @param {"player"|"admin"} args.by  an admin is not held to the player's last date
  * @param {boolean} [args.requested]  an admin approving what the player asked for
+ * @param {string|null} [args.requestedBy]  the coach / institute that asked
  * @returns {Promise<{ registrationNo: string, category: string }>}
  */
-export const cancelEntry = async ({ reg, event, team = null, actorId, actorName = null, reason, by, requested = false }) => {
+export const cancelEntry = async ({ reg, event, team = null, actorId, actorName = null, reason, by, requested = false, requestedBy = null }) => {
     const { cat, label } = await loadEntryContext({
         reg, event, action: by === "admin" ? "admin-cancel" : "cancel",
     });
@@ -116,7 +117,9 @@ export const cancelEntry = async ({ reg, event, team = null, actorId, actorName 
         createNotification(
             reg.player_id,
             "Entry cancelled",
-            requested
+            requestedBy
+                ? `Your entry ${what}, registration number ${reg.registration_no}, was cancelled at the request of ${requestedBy}.`
+                : requested
                 ? `The organiser approved your request: your entry ${what}, registration number ${reg.registration_no}, is cancelled. Any refund is decided by the organiser under the refund policy.`
                 : `Your entry ${what}, registration number ${reg.registration_no}, was cancelled${by === "admin" ? " by the organiser" : ""}. Any refund is decided by the organiser under the refund policy.`,
             "warning",

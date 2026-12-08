@@ -14,6 +14,8 @@ import Razorpay from "razorpay";
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { createNotification } from "../services/notificationService.js";
 import { sendEntrySummary } from "../utils/accountEntrySummary.js";
+import { deductionOf, hasRefunds, refundOf, refundView } from "../utils/entryRefunds.js";
+import { loadEntryContext } from "../utils/registrationReplace.js";
 import { isReceiptEligible } from "../utils/approvalNotifications.js";
 import { afterEntriesRecorded } from "../utils/entriesRecorded.js";
 import { getPublicEventId, resolveEventByIdentifier } from "../utils/eventResolver.js";
@@ -625,15 +627,60 @@ const groupBy = (rows, keyOf) => {
     return [...groups.values()];
 };
 
+/** The account's cancellation requests: entry id -> the latest one. */
+const refundsOf = async (accountId) => {
+    const latest = new Map();
+    if (!(await hasRefunds())) return null;
+    for (let from = 0; ; from += 1000) {
+        const page = await read(supabaseAdmin.from("entry_refunds").select("*").eq("account_id", accountId)
+            .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, from + 999));
+        (page || []).forEach((r) => latest.set(String(r.registration_id), r));
+        if (!page || page.length < 1000) return latest;
+    }
+};
+
+/**
+ * Whether each confirmed entry of an event that takes cancellations can still be
+ * cancelled. The date and draw rules are per category, so each is checked once.
+ */
+const cancellationsOf = async (rows, events, refunds) => {
+    const answers = new Map();
+    const checked = new Map();
+    for (const row of rows) {
+        const event = events.get(String(row.event_id));
+        if (!refunds || event?.institute_cancel_enabled !== true || !isReceiptEligible(row.status)) continue;
+        const asked = refunds.get(String(row.id));
+        if (asked && !["declined", "withdrawn"].includes(asked.status)) continue;
+        const key = `${row.event_id}|${categoriesOf(row)[0]?.id ?? categoriesOf(row)[0]}|${Boolean(row.team_id)}`;
+        if (!checked.has(key)) {
+            try {
+                await loadEntryContext({ reg: row, event, action: "cancel" });
+                checked.set(key, null);
+            } catch (err) {
+                if (!err?.statusCode || err.statusCode >= 500) throw err;
+                checked.set(key, err.message);
+            }
+        }
+        const paid = Number(row.amount_paid) || 0;
+        const percent = deductionOf(event);
+        answers.set(String(row.id), checked.get(key)
+            ? { allowed: false, reason: checked.get(key) }
+            : { allowed: true, paid, percent, refund: refundOf(paid, percent) });
+    }
+    return answers;
+};
+
 /** GET /api/institute/entries — every payment of the account, newest first. */
 export const getEntries = handle("ENTRIES", async (req, res, account) => {
     const rows = await accountRows(account.id);
     const [users, events, teams, transactions] = await Promise.all([
         byId("users", "id, player_id, first_name, last_name", rows.map((r) => r.player_id)),
-        byId("events", "id, name, start_date", rows.map((r) => r.event_id)),
+        byId("events", "*", rows.map((r) => r.event_id)),
         byId("player_teams", "id, team_name, captain_id, members", rows.map((r) => r.team_id)),
         byId("transactions", "id, amount, payment_mode, payment_id, manual_transaction_id, created_at", rows.map((r) => r.transaction_id)),
     ]);
+    const refunds = await refundsOf(account.id);
+    const cancellable = await cancellationsOf(rows, events, refunds);
 
     const payments = groupBy(rows, (r) => r.transaction_id || r.id).map((list) => {
         const tx = transactions.get(String(list[0].transaction_id)) || {};
@@ -665,6 +712,8 @@ export const getEntries = handle("ENTRIES", async (req, res, account) => {
                         // Everyone on court for this entry: the holder first.
                         playerIds: [r.player_id, ...members.map((m) => m?.id).filter(Boolean)],
                         memberNames: members.map((m) => m?.name || m?.player_id).filter(Boolean),
+                        cancel: cancellable.get(String(r.id)) || null,
+                        refund: refunds?.has(String(r.id)) ? refundView(refunds.get(String(r.id))) : null,
                     };
                 }),
             };

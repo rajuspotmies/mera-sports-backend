@@ -303,20 +303,18 @@ export const resolveBirthYear = (user, currentYear) => {
 /**
  * Throws a 400 if the player may not enter one of the requested categories.
  *
- * Mirrors the player app's policy deliberately, including the lenient part: a
- * player with no date of birth or age on file is allowed through, because most
- * accounts have neither and blocking them would stop registration entirely.
- * Tighten this only once DOB collection is in place.
- *
- * Gender is NOT lenient: a player with no gender on file may enter no category
- * at all. Letting them through is how genderless accounts ended up in the
- * other gender's categories. Signup now requires it, and older accounts add it
- * once from their profile.
+ * Nothing is lenient: eligibility has to be provable. A player with no gender,
+ * or with no date of birth (or age set by an admin), may enter no category at
+ * all, whether registering, joining as a partner / team-mate, replacing
+ * someone, or being entered by a coach. Letting them through is how players
+ * ended up in categories that were not theirs. Older accounts add what is
+ * missing once from their profile.
  *
  * `who` names a team member in the message ("Raju (P1761) is"); omitted, the
  * message addresses the paying player ("You are").
  */
 export const GENDER_REQUIRED_CODE = "GENDER_REQUIRED";
+export const DOB_REQUIRED_CODE = "DOB_REQUIRED";
 
 /**
  * The year an event's age groups are counted in.
@@ -357,6 +355,16 @@ export const assertPlayerEligible = (user, categoryObjects, who = null, ageYear 
         );
     }
 
+    if (birthYear === null && categoryObjects.length > 0) {
+        throw badRequest(
+            who
+                ? `${who} has no date of birth on their profile. It must be added before they can be entered in any category.`
+                : "Please add your date of birth in your profile (Dashboard → Edit Profile) before registering for any category.",
+            DOB_REQUIRED_CODE,
+            { categoryId: String(categoryObjects[0].id) }
+        );
+    }
+
     for (const cat of categoryObjects) {
         const extra = { categoryId: String(cat.id), code: "NOT_ELIGIBLE" };
         const categoryGender = String(cat.gender || "Mixed").toLowerCase();
@@ -365,8 +373,6 @@ export const assertPlayerEligible = (user, categoryObjects, who = null, ageYear 
                 throw badRequest(`${subject} not eligible for "${cat.name}" (${cat.gender} only)`, extra.code, extra);
             }
         }
-
-        if (birthYear === null) continue; // no age on file — see note above
 
         // Event categories (normalizeEventCategories) carry their resolved rule.
         const { ageLimit, minAge } = cat.ageRules ?? parseCategoryAgeRules(cat.name);

@@ -124,10 +124,26 @@ const readCart = async (userId) => {
     }
 
     const events = [];
+    const gone = [];
     for (const [eventId, list] of groupByEvent(items)) {
         const event = await loadEvent(eventId);
-        if (!event) continue;
+        // A deleted tournament: its entries could never be shown or removed,
+        // yet the header badge would keep counting them.
+        if (!event) {
+            gone.push(...list.map((i) => i.id));
+            continue;
+        }
         const checked = await checkEventItems(event, userId, list);
+        // T-shirt size / address the tournament asks for, told before paying.
+        let details = null;
+        if (checked.some((r) => r.ok)) {
+            try {
+                await assertPlayerDetails(event, userId);
+            } catch (err) {
+                if (!err.statusCode || err.statusCode >= 500) throw err;
+                details = err.message;
+            }
+        }
         events.push({
             eventId: event.id,
             publicId: getPublicEventId(event),
@@ -136,6 +152,7 @@ const readCart = async (userId) => {
             online: acceptsRazorpay(event.payment_gateway),
             qr: acceptsManual(event.payment_gateway),
             rules: rulesToAccept(event),
+            details,
             upiId: acceptsManual(event.payment_gateway) ? event.upi_id || null : null,
             qrImage: acceptsManual(event.payment_gateway) ? event.payment_qr_image || null : null,
             items: checked.map((r) => ({
@@ -151,7 +168,11 @@ const readCart = async (userId) => {
             })),
         });
     }
-    return { events, count: items.length };
+    if (gone.length > 0) {
+        const { error } = await supabaseAdmin.from("cart_items").delete().eq("user_id", userId).in("id", gone);
+        if (error) throw error;
+    }
+    return { events, count: items.length - gone.length, removed: gone.length };
 };
 
 /** GET /api/cart */

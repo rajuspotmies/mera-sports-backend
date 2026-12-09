@@ -11,7 +11,8 @@ import {
     updateRosterPlayer,
     removeRosterPlayer,
     lookupPlayer,
-    invitePlayer
+    invitePlayer,
+    searchPlayers
 } from "../controllers/instituteRosterController.js";
 import {
     createEntryOrder,
@@ -52,6 +53,7 @@ router.get("/approved-players", verifyInstitute, getRoster);
 // 5. The account's player list: edit, remove, add an existing player
 router.put("/players/:id", verifyInstitute, updateRosterPlayer);
 router.delete("/players/:id", verifyInstitute, removeRosterPlayer);
+router.post("/players/search", verifyInstitute, searchPlayers);
 router.post("/players/lookup", verifyInstitute, lookupPlayer);
 router.post("/players/invite", verifyInstitute, invitePlayer);
 

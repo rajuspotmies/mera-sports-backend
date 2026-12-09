@@ -2,7 +2,7 @@
  * An institute head's or coach's player list.
  *
  *   imported  the account created the player (bulk upload): it may edit them
- *   invited   the player already existed and accepted: view only
+ *   invited   the player already existed and was added: view only
  *
  * Removing only takes the player off this list; their account stays. Mobile,
  * email and Aadhaar are never editable here: they control login and password
@@ -10,10 +10,13 @@
  */
 import { supabaseAdmin } from "../config/supabaseClient.js";
 import { calculateAge } from "../utils/age.js";
+import { takeAttempt } from "../utils/attemptLimit.js";
 import { invalidateDashboardCache } from "../utils/dashboardCache.js";
 import { accountFields, accountNameOf, hasRoster } from "../utils/instituteAccounts.js";
+import { normalizeIndianMobile } from "../utils/phone.js";
 import { normalizeGender } from "../utils/playerProfileFields.js";
 import { logProfileChanges } from "../utils/profileChangeLog.js";
+import { sortBySearchRank } from "../utils/searchRank.js";
 
 const PLAYER_FIELDS = "id, player_id, first_name, last_name, dob, gender, mobile, email, aadhaar, apartment, street, city, state, pincode, country, institute_name, role, created_at";
 
@@ -144,6 +147,8 @@ export const getRoster = async (req, res) => {
                 gender: u.gender,
                 city: u.city,
                 created_at: u.created_at,
+                // When they came onto this list: an invited player, when they accepted.
+                added_at: (mine ? row.created_at : row.updated_at) || row.created_at,
                 // A player who joined owns their account: contact details stay theirs.
                 mobile: mine ? u.mobile : maskedMobile(u.mobile),
                 email: mine ? u.email : "",
@@ -274,7 +279,7 @@ export const removeRosterPlayer = handle("REMOVE ROSTER PLAYER", async (req, res
     return res.json({ success: true, message: row.status === "active" ? "Player removed from your list." : "Invitation removed." });
 });
 
-/** The player an account may invite by Player ID, or a refusal. */
+/** The player an account may add by Player ID, or a refusal. */
 const invitable = async (req, res, account) => {
     const code = cleanPlayerCode(req.body?.playerCode);
     if (!code) {
@@ -292,10 +297,6 @@ const invitable = async (req, res, account) => {
         refuse(res, 409, "This player is already on your list.");
         return null;
     }
-    if (row?.status === "pending") {
-        refuse(res, 409, "An invitation is already waiting for this player.");
-        return null;
-    }
     return { player, row, code };
 };
 
@@ -308,7 +309,18 @@ export const lookupPlayer = handle("LOOKUP PLAYER", async (req, res) => {
     return res.json({ success: true, player: { player_code: found.code, name: maskedName(found.player) } });
 });
 
+// A player this account uploaded, then removed, gets the institute name back
+// that removing took away. Adding changes no name otherwise.
+const restoreInstituteName = async (playerId, account) => {
+    const player = await read(supabaseAdmin.from("users").select("institute_name").eq("id", playerId).maybeSingle());
+    if (player && !player.institute_name) {
+        await read(supabaseAdmin.from("users").update({ institute_name: accountNameOf(account) }).eq("id", playerId));
+        await invalidateDashboardCache(playerId);
+    }
+};
+
 // POST /api/institute/players/invite  { playerCode }
+// The player is added straight away and told on their dashboard.
 export const invitePlayer = handle("INVITE PLAYER", async (req, res) => {
     const account = await approvedAccount(req, res);
     if (!account) return;
@@ -316,35 +328,108 @@ export const invitePlayer = handle("INVITE PLAYER", async (req, res) => {
     if (!found) return;
     const now = new Date().toISOString();
     if (found.row) {
-        // Declined or removed earlier: ask again. Who created the player is kept.
-        await read(supabaseAdmin.from("institute_players").update({ status: "pending", updated_at: now }).eq("id", found.row.id));
+        // Removed earlier, or an old unanswered invitation. Who created the player is kept.
+        await read(supabaseAdmin.from("institute_players").update({ status: "active", updated_at: now }).eq("id", found.row.id));
+        if (found.row.source === "imported") await restoreInstituteName(found.player.id, account);
     } else {
         const { error } = await supabaseAdmin.from("institute_players")
-            .insert({ account_id: account.id, player_id: found.player.id, source: "invited", status: "pending", updated_at: now });
-        if (error?.code === "23505") return refuse(res, 409, "An invitation is already waiting for this player.");
+            .insert({ account_id: account.id, player_id: found.player.id, source: "invited", status: "active", updated_at: now });
+        if (error?.code === "23505") return refuse(res, 409, "This player is already on your list.");
         if (error) throw error;
     }
-    return res.json({ success: true, message: "Invitation sent. The player has to accept it on their dashboard." });
+    return res.json({ success: true, message: "Player added to your list. They will see a message on their dashboard." });
+});
+
+const SEARCH_RESULTS = 10;
+const SEARCH_HELP = "Enter a Player ID, a full 10-digit mobile number, or at least 3 letters of the name.";
+
+/** What was typed: a mobile number, a Player ID or a name. */
+const searchOf = (value) => {
+    const text = String(value ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+    const mobile = /^[\d\s()+-]+$/.test(text) ? normalizeIndianMobile(text) : null;
+    if (mobile) return { by: "mobile", mobile, text };
+    const code = cleanPlayerCode(text);
+    if (code) return { by: "code", code, text: code };
+    // Letters and digits only, so nothing typed can change the filter.
+    const words = text.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean).slice(0, 4);
+    return words.join("").length >= 3 ? { by: "name", words, text } : null;
+};
+
+// POST /api/institute/players/search  { query }
+// Shows other people's records, so only what tells two players apart: no full
+// date of birth, no full mobile, no email or Aadhaar. Limited per account.
+export const searchPlayers = handle("SEARCH PLAYERS", async (req, res) => {
+    const account = await approvedAccount(req, res);
+    if (!account) return;
+    const search = searchOf(req.body?.query);
+    if (!search) return refuse(res, 400, SEARCH_HELP);
+    if (!(await takeAttempt(`player-search:${account.id}`, 100, 600))) {
+        return refuse(res, 429, "Too many searches. Please wait a few minutes and try again.");
+    }
+
+    let query = supabaseAdmin.from("users").select(`${PLAYER_FIELDS}, name`).eq("role", "player");
+    if (search.by === "mobile") query = query.eq("mobile", search.mobile);
+    else if (search.by === "code") query = query.eq("player_id", search.code);
+    else {
+        // Every word has to be somewhere in the name.
+        for (const word of search.words) query = query.or(["first_name", "last_name", "name"].map((column) => `${column}.ilike.%${word}%`).join(","));
+    }
+    const found = ((await read(query.order("first_name", { ascending: true }).limit(50))) || []).filter((p) => p.player_id);
+    const shown = sortBySearchRank(found, search.text).slice(0, SEARCH_RESULTS);
+
+    const rows = shown.length
+        ? await read(supabaseAdmin.from("institute_players").select("player_id, status").eq("account_id", account.id).in("player_id", shown.map((p) => p.id)))
+        : [];
+    const states = new Map((rows || []).map((r) => [r.player_id, r.status]));
+    const STATES = { active: "listed", pending: "pending", declined: "declined" };
+
+    return res.json({
+        success: true,
+        more: found.length > shown.length,
+        players: shown.map((p) => ({
+            player_code: p.player_id,
+            name: `${p.first_name || ""} ${p.last_name || ""}`.trim() || p.name || "",
+            gender: p.gender || "",
+            birthYear: p.dob ? String(p.dob).slice(0, 4) : "",
+            city: p.city || "",
+            mobile: maskedMobile(p.mobile),
+            state: STATES[states.get(p.id)] || null,
+        })),
+    });
 });
 
 /* ─────────────────────────── The player's side ─────────────────────────── */
 
+/** The player's list rows with this status, each with its approved account. */
+const accountsListing = async (playerId, status) => {
+    if (!(await hasRoster())) return [];
+    const rows = await read(supabaseAdmin.from("institute_players").select("*").eq("player_id", playerId).eq("status", status));
+    if (!rows?.length) return [];
+    const accounts = await read(supabaseAdmin.from("users").select("*").in("id", rows.map((r) => r.account_id)));
+    const byId = new Map((accounts || []).filter((a) => a.role === "institutehead" && a.verification === "verified").map((a) => [a.id, a]));
+    return rows.filter((r) => byId.has(r.account_id)).map((r) => ({
+        id: r.id,
+        source: r.source,
+        addedAt: r.updated_at || r.created_at,
+        accountName: accountNameOf(byId.get(r.account_id)),
+        ...accountFields(byId.get(r.account_id)),
+    }));
+};
+
+// GET /api/player/memberships  (the coaches and institutes whose list the player is on)
+export const listMemberships = async (req, res) => {
+    try {
+        return res.json({ success: true, memberships: await accountsListing(req.user.id, "active") });
+    } catch (err) {
+        console.error("LIST MEMBERSHIPS ERROR:", err);
+        return refuse(res, 500, "Failed to load your coach or institute");
+    }
+};
+
 // GET /api/player/roster-invitations
 export const listRosterInvitations = async (req, res) => {
     try {
-        if (!(await hasRoster())) return res.json({ success: true, invitations: [] });
-        const rows = await read(supabaseAdmin.from("institute_players").select("*").eq("player_id", req.user.id).eq("status", "pending"));
-        if (!rows?.length) return res.json({ success: true, invitations: [] });
-        const accounts = await read(supabaseAdmin.from("users").select("*").in("id", rows.map((r) => r.account_id)));
-        const byId = new Map((accounts || []).filter((a) => a.role === "institutehead" && a.verification === "verified").map((a) => [a.id, a]));
-        return res.json({
-            success: true,
-            invitations: rows.filter((r) => byId.has(r.account_id)).map((r) => ({
-                id: r.id,
-                accountName: accountNameOf(byId.get(r.account_id)),
-                ...accountFields(byId.get(r.account_id)),
-            })),
-        });
+        return res.json({ success: true, invitations: await accountsListing(req.user.id, "pending") });
     } catch (err) {
         console.error("LIST ROSTER INVITATIONS ERROR:", err);
         return refuse(res, 500, "Failed to load invitations");
@@ -370,15 +455,7 @@ const answer = (accept) => handle("ANSWER ROSTER INVITATION", async (req, res) =
         .eq("id", row.id).eq("status", "pending").select("id"));
     if (!changed?.length) return refuse(res, 409, "This invitation is no longer waiting.");
 
-    // A player this account uploaded, then removed, gets the institute name
-    // back that removing took away. Joining otherwise changes no name.
-    if (accept && row.source === "imported") {
-        const player = await read(supabaseAdmin.from("users").select("institute_name").eq("id", req.user.id).maybeSingle());
-        if (player && !player.institute_name) {
-            await read(supabaseAdmin.from("users").update({ institute_name: accountNameOf(account) }).eq("id", req.user.id));
-            await invalidateDashboardCache(req.user.id);
-        }
-    }
+    if (accept && row.source === "imported") await restoreInstituteName(req.user.id, account);
     return res.json({ success: true, message: accept ? "You are on their player list." : "Invitation declined." });
 });
 

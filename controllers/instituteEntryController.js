@@ -705,6 +705,7 @@ export const getEntries = handle("ENTRIES", async (req, res, account) => {
                     const members = Array.isArray(team?.members) ? team.members : [];
                     return {
                         id: r.id,
+                        categoryId: String(categoriesOf(r)[0]?.id ?? ""),
                         category: categoriesOf(r).map(categoryText).join(", "),
                         amount: Number(r.amount_paid) || 0,
                         status: r.status,

@@ -7,6 +7,8 @@ import { invalidateMatchesCache } from "../utils/matchesCache.js";
 import { fetchCategoryBracketRows, isUuid, resolveMatchCategoryKey } from "../utils/categoryKeys.js";
 import { filterRegistrationsForCategory } from "../utils/categoryMatching.js";
 import { getManageableEventIds } from "../middleware/eventAccess.js";
+import { canonicalSlot, loadEntrantAliases } from "../utils/bracketEntrants.js";
+import { INACTIVE_STATUS_FILTER } from "../utils/registrationRules.js";
 
 // Backward-compat: legacy schema has round_name NOT NULL. Our v2 is per-category,
 // so we store a stable value in round_name to satisfy the constraint.
@@ -770,7 +772,12 @@ export const createFullBracketStructure = async (req, res) => {
                     )
                 `)
                 .eq("event_id", eventId)
-                .eq("status", "verified");
+                // Every active entry, not only verified ones. The draw screen seeds
+                // pending entries too (unless "Verified only" is on), so a draw sized
+                // from verified entries alone could be too small for the players
+                // being seeded — e.g. 8 verified + 1 pending made an 8-place draw for
+                // 9 players. A draw is never smaller than its entrant list now.
+                .not("status", "in", INACTIVE_STATUS_FILTER);
 
             const { data: regData, error: regError } = await registrationsQuery;
             if (regError) throw regError;
@@ -1365,8 +1372,8 @@ export const updateBracketMatch = async (req, res) => {
             categoryLabel,
             roundName,
             matchId,
-            player1,
-            player2,
+            player1: rawPlayer1,
+            player2: rawPlayer2,
             winner: bodyWinner,
             matchIndex,
             deleteMatch,
@@ -1393,6 +1400,19 @@ export const updateBracketMatch = async (req, res) => {
 
         const bracket = brackets[0];
         const bracketData = bracket.bracket_data || { rounds: [], players: [] };
+
+        // One id per entrant, whatever shape the screen sent (see utils/bracketEntrants.js).
+        // undefined stays undefined: "slot not mentioned" must keep its meaning.
+        let aliases = null;
+        if ((rawPlayer1 && typeof rawPlayer1 === "object") || (rawPlayer2 && typeof rawPlayer2 === "object")) {
+            try {
+                aliases = await loadEntrantAliases(eventId, categoryId || bracket.category_id || bracket.category, categoryLabel || bracket.category);
+            } catch (aliasErr) {
+                console.error("[updateBracketMatch] entrant lookup failed; ids saved as sent:", aliasErr?.message || aliasErr);
+            }
+        }
+        const player1 = canonicalSlot(rawPlayer1, aliases);
+        const player2 = canonicalSlot(rawPlayer2, aliases);
 
         // Category scope for every `matches` write in this handler.
         //
@@ -1686,8 +1706,8 @@ export const updateBracketMatch = async (req, res) => {
                 const player1Id = typeof player1 === 'object' ? player1.id : player1;
                 const duplicate = round.matches.some((m, idx) =>
                     idx !== foundMatchIndex && (
-                        (m.player1 && (typeof m.player1 === 'object' ? m.player1.id : m.player1) === player1Id) ||
-                        (m.player2 && (typeof m.player2 === 'object' ? m.player2.id : m.player2) === player1Id)
+                        (m.player1 && bracketPlayerKey(canonicalSlot(m.player1, aliases)) === String(player1Id)) ||
+                        (m.player2 && bracketPlayerKey(canonicalSlot(m.player2, aliases)) === String(player1Id))
                     )
                 );
                 if (duplicate) {
@@ -1702,8 +1722,8 @@ export const updateBracketMatch = async (req, res) => {
                 const player2Id = typeof player2 === 'object' ? player2.id : player2;
                 const duplicate = round.matches.some((m, idx) =>
                     idx !== foundMatchIndex && (
-                        (m.player1 && (typeof m.player1 === 'object' ? m.player1.id : m.player1) === player2Id) ||
-                        (m.player2 && (typeof m.player2 === 'object' ? m.player2.id : m.player2) === player2Id)
+                        (m.player1 && bracketPlayerKey(canonicalSlot(m.player1, aliases)) === String(player2Id)) ||
+                        (m.player2 && bracketPlayerKey(canonicalSlot(m.player2, aliases)) === String(player2Id))
                     )
                 );
                 if (duplicate) {
@@ -1889,10 +1909,57 @@ export const replaceRoundMatches = async (req, res) => {
             if (em && em.id) existingMatchesMap.set(String(em.id).trim(), em);
         }
         const existingMatchIds = (round.matches || []).map(m => m && m.id);
-        const newMatches = incomingMatches.map((m, idx) => {
+
+        // Guard 1 — a structured draw keeps its shape. Matches outside it are
+        // linked to nothing, so a player put there is neither placed nor
+        // advancing (Auto Seed used to dump overflow players there).
+        if (isStructuredKnockout(bracketData) && (round.matches || []).length > 0) {
+            const known = new Set(existingMatchIds.filter(Boolean).map((id) => String(id).trim()));
+            const outside = incomingMatches.filter((m) => !m?.id || !known.has(String(m.id).trim()));
+            if (outside.length > 0) {
+                return res.status(400).json({
+                    message: `This draw has ${known.size * 2} places. ${outside.length} match(es) outside the draw cannot be saved — some players do not fit. Delete the bracket and start rounds again for a bigger draw.`,
+                    code: "OUTSIDE_DRAW"
+                });
+            }
+        }
+
+        // One id per entrant, whatever shape the screen sent (see utils/bracketEntrants.js).
+        let aliases = null;
+        try {
+            aliases = await loadEntrantAliases(eventId, categoryId || bracket.category_id || bracket.category, categoryLabel || bracket.category);
+        } catch (aliasErr) {
+            console.error("[replaceRoundMatches] entrant lookup failed; ids saved as sent:", aliasErr?.message || aliasErr);
+        }
+
+        // Guard 2 — nobody twice in one round.
+        {
+            const seen = new Set();
+            for (const m of incomingMatches) {
+                for (const side of [m?.player1, m?.player2]) {
+                    if (!hasRealPlayer(side)) continue;
+                    const id = bracketPlayerKey(canonicalSlot(side, aliases));
+                    if (seen.has(id)) {
+                        return res.status(400).json({
+                            message: `${side.name || "A player"} is placed twice in ${round.name}. Nothing was saved.`,
+                            code: "DUPLICATE_PLAYER"
+                        });
+                    }
+                    seen.add(id);
+                }
+            }
+        }
+
+        // A structured round that is sent only in part keeps the matches it was not sent.
+        const incomingById = new Map(incomingMatches.filter((m) => m?.id).map((m) => [String(m.id).trim(), m]));
+        const orderedIncoming = isStructuredKnockout(bracketData) && (round.matches || []).length > 0
+            ? (round.matches || []).map((em) => incomingById.get(String(em.id).trim()) || em)
+            : incomingMatches;
+
+        const newMatches = orderedIncoming.map((m, idx) => {
             const id = m && (m.id || existingMatchIds[idx]) || `R1-M${idx + 1}`;
-            const player1 = m && m.player1 && !isFakeByePlayer(m.player1) ? m.player1 : null;
-            const player2 = m && m.player2 && !isFakeByePlayer(m.player2) ? m.player2 : null;
+            const player1 = m && m.player1 && !isFakeByePlayer(m.player1) ? canonicalSlot(m.player1, aliases) : null;
+            const player2 = m && m.player2 && !isFakeByePlayer(m.player2) ? canonicalSlot(m.player2, aliases) : null;
 
             // Preserve structural linkage fields from the existing bracket match.
             // These fields (winnerTo, winnerToSlot, feederMatch1/2, roundName, matchNumber)
@@ -1900,11 +1967,18 @@ export const replaceRoundMatches = async (req, res) => {
             // sends a REPLACE_ROUND request (e.g. player swaps, manual seeding).
             const existing = existingMatchesMap.get(String(id).trim());
 
+            // A BYE that has just been given an opponent is a real match now. The
+            // BYE's automatic "won" must not survive, or that player goes through
+            // without playing. Only an unscored match is reset.
+            const wasBye = existing && (!!hasRealPlayer(existing.player1) !== !!hasRealPlayer(existing.player2));
+            const nowFull = hasRealPlayer(player1) && hasRealPlayer(player2);
+            const byeFilled = wasBye && nowFull && !(m && m.score);
+
             return {
                 id,
                 player1: player1 || null,
                 player2: player2 || null,
-                winner: m && m.winner ? m.winner : null,
+                winner: byeFilled ? null : m && m.winner ? m.winner : null,
                 score: m && m.score ? m.score : null,
                 // Linkage fields — prefer incoming values if present, else keep existing
                 winnerTo: (m && m.winnerTo) || (existing && existing.winnerTo) || null,
@@ -1917,6 +1991,44 @@ export const replaceRoundMatches = async (req, res) => {
         });
 
         bracketData.rounds[roundIndex] = { ...round, matches: newMatches };
+
+        const nextRound = bracketData.rounds[roundIndex + 1];
+
+        // ── Clear next-round slots this round no longer feeds ────────────────
+        //
+        // A next-round slot can only hold the winner of the match that feeds it.
+        // Re-seeding or undoing this round used to leave the old BYE winners
+        // parked there: on QA event 42 the Round of 16 still held 15 players
+        // from an earlier seeding after Round of 32 had been redone, so they
+        // were "through" without a match. Any occupant that is not the feeder's
+        // current winner is removed, unless that next match already has a result.
+        const staleClears = [];
+        if (nextRound && Array.isArray(nextRound.matches)) {
+            const { data: playedRows } = await supabaseAdmin
+                .from("matches")
+                .select("bracket_match_id")
+                .eq("bracket_id", bracket.id)
+                .eq("status", "COMPLETED");
+            const played = new Set((playedRows || []).map((r) => String(r.bracket_match_id || "").trim()));
+            newMatches.forEach((m, idx) => {
+                let targetId = m.winnerTo != null ? String(m.winnerTo).trim() : null;
+                let targetSlot = m.winnerToSlot || null;
+                if (!targetId || !targetSlot) {
+                    const nextMatch = nextRound.matches[Math.floor(idx / 2)];
+                    if (!nextMatch?.id) return;
+                    targetId = String(nextMatch.id).trim();
+                    targetSlot = idx % 2 === 0 ? "player1" : "player2";
+                }
+                const downstream = nextRound.matches.find((nm) => nm && String(nm.id).trim() === targetId);
+                if (!downstream || downstream.winner || played.has(targetId)) return;
+                const occupant = downstream[targetSlot];
+                if (!hasRealPlayer(occupant)) return;
+                const expected = m.winner ? m[m.winner] : null;
+                if (hasRealPlayer(expected) && bracketPlayerKey(expected) === bracketPlayerKey(occupant)) return;
+                downstream[targetSlot] = null;
+                staleClears.push({ targetId, targetSlot });
+            });
+        }
 
         // ── Carry decided BYE winners into the next round ────────────────────
         //
@@ -1941,7 +2053,6 @@ export const replaceRoundMatches = async (req, res) => {
         // Only *empty* downstream slots are filled, so this can never overwrite
         // a real pairing or a recorded result, and re-running it is a no-op.
         const byePropagations = [];
-        const nextRound = bracketData.rounds[roundIndex + 1];
         if (nextRound && Array.isArray(nextRound.matches)) {
             const realPlayer = (p) => (p && !isFakeByePlayer(p) && (p.id || p.player_id)) ? p : null;
 
@@ -1978,6 +2089,7 @@ export const replaceRoundMatches = async (req, res) => {
                 byePropagations.push({ targetId, targetSlot, winnerPlayer });
             });
         }
+
 
         const { data, error } = await supabaseAdmin
             .from("event_brackets")
@@ -2047,6 +2159,33 @@ export const replaceRoundMatches = async (req, res) => {
             }
         } catch (syncErr) {
             console.warn("[replaceRoundMatches] Match row re-sync failed (non-fatal):", syncErr.message);
+        }
+
+        // Mirror the cleared slots first, so a BYE winner put back into the same
+        // slot below is written after it.
+        if (staleClears.length > 0) {
+            try {
+                const targetIds = [...new Set(staleClears.map((c) => c.targetId))];
+                const { data: clearRows } = await supabaseAdmin
+                    .from("matches")
+                    .select("id, bracket_match_id, status")
+                    .eq("event_id", eventId)
+                    .eq("bracket_id", bracket.id)
+                    .in("bracket_match_id", targetIds);
+                for (const row of clearRows || []) {
+                    if (row.status === "COMPLETED") continue;
+                    const patch = {};
+                    for (const c of staleClears) {
+                        if (c.targetId !== String(row.bracket_match_id || "").trim()) continue;
+                        patch[c.targetSlot === "player1" ? "player_a" : "player_b"] = null;
+                    }
+                    if (Object.keys(patch).length === 0) continue;
+                    patch.updated_at = new Date().toISOString();
+                    await supabaseAdmin.from("matches").update(patch).eq("id", row.id);
+                }
+            } catch (clearSyncErr) {
+                console.error("[replaceRoundMatches] clearing next-round rows failed:", clearSyncErr);
+            }
         }
 
         // Mirror the BYE propagation above into the next round's match rows.

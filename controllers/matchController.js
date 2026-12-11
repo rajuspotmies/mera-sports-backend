@@ -2,6 +2,7 @@ import { supabaseAdmin } from "../config/supabaseClient.js";
 import { cacheGet, cacheSet } from "../config/redisClient.js";
 import { validateBracketIntegrity } from "../middleware/bracketValidation.js";
 import { resolveEventIdByIdentifier } from "../utils/eventResolver.js";
+import { orderRoundRobinPairs } from "../utils/roundRobinOrder.js";
 import {
     MATCHES_CACHE_TTL,
     invalidateMatchesCache,
@@ -889,10 +890,13 @@ export const generateLeagueMatches = async (req, res) => {
 
             for (const [groupKey, groupParticipants] of groupsMap.entries()) {
                 const n = groupParticipants.length;
+                const byId = new Map();
+                const newPairs = [];
                 for (let i = 0; i < n; i++) {
                     const p1 = groupParticipants[i];
                     const p1Id = p1 && p1.id;
                     if (!p1Id) continue;
+                    byId.set(String(p1Id), p1);
 
                     for (let j = i + 1; j < n; j++) {
                         const p2 = groupParticipants[j];
@@ -906,20 +910,27 @@ export const generateLeagueMatches = async (req, res) => {
                             continue;
                         }
 
-                        toInsert.push({
-                            event_id: eventId,
-                            category_id: matchCategoryId,
-                            bracket_id: placeholderBracketId,
-                            round_name: 'LEAGUE',
-                            player_a: { id: String(p1Id), name: p1.name, group: groupKey },
-                            player_b: { id: String(p2Id), name: p2.name, group: groupKey },
-                            status: 'SCHEDULED',
-                            score: null,
-                            winner: null
-                        });
-
+                        newPairs.push([String(p1Id), String(p2Id)]);
                         existingPairs.add(key);
                     }
+                }
+
+                // Schedule order: spread each player's matches out instead of
+                // playing player 1's matches first, back to back.
+                for (const [aId, bId] of orderRoundRobinPairs(newPairs)) {
+                    const p1 = byId.get(aId) || {};
+                    const p2 = byId.get(bId) || {};
+                    toInsert.push({
+                        event_id: eventId,
+                        category_id: matchCategoryId,
+                        bracket_id: placeholderBracketId,
+                        round_name: 'LEAGUE',
+                        player_a: { id: aId, name: p1.name, group: groupKey },
+                        player_b: { id: bId, name: p2.name, group: groupKey },
+                        status: 'SCHEDULED',
+                        score: null,
+                        winner: null
+                    });
                 }
             }
         }

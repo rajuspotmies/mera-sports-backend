@@ -541,7 +541,10 @@ export const deleteAccount = async (req, res) => {
 // add a member and edit another member's details. Removing a member needs
 // that member's own password.
 
-const FAMILY_ONLY_MESSAGE = "That player is not in your family.";
+const MAX_FAMILY_MEMBERS = 4;
+const FAMILY_LIMIT_MESSAGE = "You can add a minimum of 2 and a maximum of 4 family members per mobile number. The limit of 4 has been reached.";
+
+const FAMILY_ONLY_MESSAGE ="That player is not in your family.";
 
 const GENDER_VALUES_MESSAGE = "Gender must be Male or Female";
 
@@ -577,6 +580,14 @@ export const addFamilyMember = async (req, res) => {
             .eq("id", anchorId)
             .maybeSingle();
         if (!anchor) return res.status(404).json({ message: "Player not found" });
+
+        // Family members = everyone else on the number (what the Family tab lists).
+        if (familyIds.length - 1 >= MAX_FAMILY_MEMBERS) {
+            return res.status(400).json({
+                code: "FAMILY_LIMIT_REACHED",
+                message: FAMILY_LIMIT_MESSAGE,
+            });
+        }
 
         // The check and the insert below run one request at a time per number:
         // a double tap would otherwise pass the same-player check twice.

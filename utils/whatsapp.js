@@ -33,8 +33,8 @@ const TEMPLATES = {
     // Admin broadcasts. Two templates for the same message because a template's
     // header type is fixed at creation — the image variant cannot be derived
     // from the text one, exactly like `registration` vs `receipt` above.
-    broadcast: process.env.WHATSAPP_TEMPLATE_BROADCAST || 'event_announcement',
-    broadcastImage: process.env.WHATSAPP_TEMPLATE_BROADCAST_IMAGE || 'event_announcement_image',
+    broadcast: process.env.WHATSAPP_TEMPLATE_BROADCAST || 'event_announce',
+    broadcastImage: process.env.WHATSAPP_TEMPLATE_BROADCAST_IMAGE || 'event_announce_image',
 };
 
 export const isWhatsAppEnabled = () => Boolean(PHONE_ID && TOKEN);

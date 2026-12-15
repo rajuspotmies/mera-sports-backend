@@ -321,7 +321,7 @@ export const BROADCAST_TITLE_MAX = 60;
  */
 export const renderBroadcastPreview = ({ title, message }, recipientName = 'Player') => ({
     header: sanitizeHeaderParam(title).slice(0, BROADCAST_TITLE_MAX),
-    body: `Hi ${sanitizeParam(recipientName)},\n\n${sanitizeParam(message).slice(0, BROADCAST_MESSAGE_MAX)}\n\nOpen the Sports Paramount app for full details.`,
+    body: `Hi ${sanitizeParam(recipientName)},\n\n${sanitizeParam(message).slice(0, BROADCAST_MESSAGE_MAX)}\n\nOpen the Sports Paramount website for full details.`,
     footer: 'Sports Paramount',
 });
 
@@ -354,8 +354,9 @@ export const sendBroadcastWhatsApp = (mobile, { title, message, imageUrl } = {},
         ]);
     }
 
+    // The text template (`event_announce`) has no header, so no title is sent:
+    // passing a header parameter to a template without one is rejected by Meta.
     return sendWhatsAppTemplateDetailed(mobile, TEMPLATES.broadcast, [
-        { type: 'header', parameters: [{ type: 'text', text: sanitizeHeaderParam(title).slice(0, BROADCAST_TITLE_MAX) || '-' }] },
         { type: 'body', parameters: bodyParams },
     ]);
 };

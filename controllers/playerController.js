@@ -18,6 +18,7 @@ import { loadEntryHistory, loadRefusedRequests } from "../utils/entryHistory.js"
 import { ADDRESS_DETAILS } from "../utils/eventPlayerDetails.js";
 import { logProfileChanges } from "../utils/profileChangeLog.js";
 import { alreadyRegisteredMessage, findSamePlayer } from "../utils/samePlayer.js";
+import { withMobileLock } from "../utils/mobileLock.js";
 
 /* ================= FAMILY VIEW HELPERS ================= */
 
@@ -577,6 +578,9 @@ export const addFamilyMember = async (req, res) => {
             .maybeSingle();
         if (!anchor) return res.status(404).json({ message: "Player not found" });
 
+        // The check and the insert below run one request at a time per number:
+        // a double tap would otherwise pass the same-player check twice.
+        return await withMobileLock(anchor.mobile, async () => {
         // The same name on the family's number is the same player.
         const sameName = await findSamePlayer(anchor.mobile, name);
         if (sameName) {
@@ -674,6 +678,7 @@ export const addFamilyMember = async (req, res) => {
         // Every member's Family tab now lists the new member.
         await invalidateFamilyDashboards([...familyIds, newUserId]);
         res.status(201).json({ success: true, familyMember: toFamilyMember(newUser) });
+        });
     } catch (err) {
         console.error("ADD FAMILY MEMBER ERROR:", err);
         res.status(500).json({ message: err.message || "Failed to add family member" });

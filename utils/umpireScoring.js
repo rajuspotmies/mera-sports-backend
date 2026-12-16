@@ -41,6 +41,20 @@ export const categoryLabel = (cat, fallback = "") => {
     return [cat.category || cat.name, cat.gender, cat.matchType || cat.match_type].filter(Boolean).join(" · ") || fallback;
 };
 
+/**
+ * The category as umpires see it. In a multi-sport event the sport comes first
+ * ("Marathon · All · Mixed · Singles"): two sports may have a category of the same
+ * name, and the umpire screens group matches by this label.
+ */
+export const umpireCategoryLabel = (event, cat, fallback = "") => {
+    const label = categoryLabel(cat, fallback);
+    const sports = Array.isArray(event?.sports) ? event.sports : [];
+    if (sports.length < 2 || !cat) return label;
+    const stored = sports.find((s) => s?.key && s.key === cat.sportKey);
+    const sport = String(cat.sportName || stored?.sport || stored?.name || "").trim().replace(/\b\w/g, (c) => c.toUpperCase());
+    return sport ? `${sport} · ${label}` : label;
+};
+
 export const sideName = (p) => {
     if (!p || typeof p !== "object") return "";
     if (p.name) return String(p.name);

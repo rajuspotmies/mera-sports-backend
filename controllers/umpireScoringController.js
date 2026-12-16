@@ -58,6 +58,13 @@ const sideOfWinner = (row, sides) => {
     return null;
 };
 
+/** The sets of a saved result; the Pool tab keeps a one-score match as two totals. */
+const resultSets = (score) => {
+    if (Array.isArray(score?.sets) && score.sets.length) return score.sets;
+    return Number.isFinite(score?.player1) && Number.isFinite(score?.player2) && !score.outcome
+        ? [{ player1: score.player1, player2: score.player2 }] : [];
+};
+
 /** "Group A", and "· Round 2" for a later league round. */
 const groupLabel = (ctx) => {
     const group = ctx.row.player_a?.group || ctx.row.player_b?.group;
@@ -105,7 +112,7 @@ const viewOf = (ctx) => {
         unavailableReason: status === "unavailable" ? notForUmpires(ctx) : null,
         draft: row.umpire_draft || null,
         result: row.status === "COMPLETED"
-            ? { sets: Array.isArray(row.score?.sets) ? row.score.sets : [], text: scoreText(row.score), winner: sideOfWinner(row, sides), outcome }
+            ? { sets: resultSets(row.score), text: scoreText(row.score), winner: sideOfWinner(row, sides), outcome }
             : null,
         submittedAt: row.umpire_submitted_at || null,
         updatedAt: row.updated_at,
@@ -294,7 +301,7 @@ export const umpireEventMatches = handle("LIST", async (req, res) => {
 
     const [mine, event] = await Promise.all([
         read(supabaseAdmin.from("matches").select("*").eq("event_id", String(eventId)).eq("umpire_id", req.umpire.id)),
-        read(supabaseAdmin.from("events").select("id, name, sport, sports, categories").eq("id", eventId).maybeSingle()),
+        read(supabaseAdmin.from("events").select("id, name, sport, sports, categories, event_format_type").eq("id", eventId).maybeSingle()),
     ]);
     // The byes of the draw rounds this umpire works in, so the round reads as the
     // admin's draw does. Never given to an umpire; nothing to score.
@@ -565,7 +572,7 @@ export const assignMatchesUmpire = handle("ASSIGN MANY", async (req, res) => {
     if ((rows || []).some((r) => String(r.event_id) !== String(eventId))) return refuse(res, 400, "Some of these matches belong to another event.");
 
     const [event, brackets] = await Promise.all([
-        read(supabaseAdmin.from("events").select("id, name, sport, sports, categories").eq("id", eventId).maybeSingle()),
+        read(supabaseAdmin.from("events").select("id, name, sport, sports, categories, event_format_type").eq("id", eventId).maybeSingle()),
         read(supabaseAdmin.from("event_brackets").select("id, category, category_id, mode, bracket_data").in("id", [...new Set(rows.map((r) => r.bracket_id).filter(Boolean))])),
     ]);
     const byId = new Map((brackets || []).map((b) => [String(b.id), b]));

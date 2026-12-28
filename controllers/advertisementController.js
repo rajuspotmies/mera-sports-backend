@@ -52,6 +52,18 @@ const SLOT_INPUTS = {
     "directory-profile": ["sport", "area", "description", "cta"],
 };
 
+// Slots where only one ad may be ON: switching one ON switches the others of that slot OFF.
+// (The same list is in sports-admin-hub/src/lib/adPlacements.ts as `singleActive`.)
+const SINGLE_ACTIVE_SLOTS = new Set(["events-banner"]);
+
+/** Keeps one ad ON in a single-active slot by switching the slot's other ads OFF. */
+const keepOnlyOneOn = async (slot, keepId) => {
+    if (!SINGLE_ACTIVE_SLOTS.has(slot)) return;
+    const { error } = await supabaseAdmin.from("advertisements")
+        .update({ is_active: false }).eq("placement", slot).neq("id", keepId).eq("is_active", true);
+    if (error) throw error;
+};
+
 /** The slot a request names: "" or missing = general, the older "between" = between-sections. Null if unknown. */
 const readPlacement = (value) => {
     const raw = typeof value === "string" ? value.trim() : "";
@@ -149,6 +161,7 @@ export const createAdvertisement = async (req, res) => {
             .select().single();
 
         if (error) throw error;
+        if (data.is_active) await keepOnlyOneOn(slotName, data.id);
         res.json({ success: true, advertisement: data });
     } catch (err) { res.status(500).json({ message: "Failed to create advertisement" }); }
 };
@@ -191,6 +204,7 @@ export const updateAdvertisement = async (req, res) => {
         if (error && /\b(area|description)\b/i.test(error.message || "")) ({ data, error } = await save({}));
 
         if (error) throw error;
+        if (data.is_active) await keepOnlyOneOn(slotName, data.id);
         res.json({ success: true, advertisement: data });
     } catch (err) { res.status(500).json({ message: "Failed to update advertisement" }); }
 };
@@ -208,6 +222,7 @@ export const toggleAdvertisement = async (req, res) => {
         const { isActive } = req.body;
         const { data, error } = await supabaseAdmin.from("advertisements").update({ is_active: isActive }).eq("id", req.params.id).select().single();
         if (error) throw error;
+        if (data.is_active) await keepOnlyOneOn(readPlacement(data.placement), data.id);
         res.json({ success: true, advertisement: data });
     } catch (err) { res.status(500).json({ message: "Failed to update status" }); }
 };
